@@ -1,0 +1,23 @@
+name: publish
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  rubygems:
+    runs-on: ubuntu-latest
+    environment: rubygems
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - run: bundle exec rake test
+      - uses: rubygems/configure-rubygems-credentials@v1.0.0
+      - run: gem build foxlogin.gemspec
+      - run: gem push foxlogin-*.gem
