@@ -20,8 +20,9 @@ class ClientTest < Minitest::Test
     states = []
     fox.on_change { |s| states << s[:status] }
 
-    user = fox.sign_in(email: "a@b.com", password: "pw")
-    assert_equal "usr_eu_1", user["id"]
+    result = fox.sign_in(email: "a@b.com", password: "pw")
+    assert_equal "signed_in", result["status"]
+    assert_equal "usr_eu_1", result["user"]["id"]
     assert_equal "pk_live_eu_x", transport.calls[0].headers["x-fox-publishable-key"]
     assert_equal "at1", fox.get_token
     assert_equal [:signed_in], states
@@ -85,6 +86,48 @@ class ClientTest < Minitest::Test
     result = fox.sign_up(email: "a@b.com", password: "pw", country: "DE")
     assert_equal({ "status" => "verification_sent" }, result)
     assert_equal "DE", transport.calls[0].json_body["country"]
+  end
+
+  def test_passwordless_and_reset_calls_hit_the_right_paths_and_store_the_session
+    transport = Support::MockTransport.new(
+      "/v1/client/sign_in/email_code" => { status: 202, body: { "status" => "code_sent" } },
+      "/v1/client/sign_in/email_code/verify" => { body: { "user" => Support::USER, **Support.token_pair(7) } },
+      "/v1/client/password_reset" => { status: 202, body: { "status" => "code_sent" } },
+      "/v1/client/password_reset/confirm" => { body: { "user" => Support::USER, **Support.token_pair(8) } }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_tr_x", transport: transport)
+
+    assert_equal({ "status" => "code_sent" }, fox.send_sign_in_code(email: "a@b.com"))
+    fox.sign_in_with_code(email: "a@b.com", code: "123456")
+    assert_equal "at7", fox.get_token
+
+    assert_equal({ "status" => "code_sent" }, fox.start_password_reset(email: "a@b.com"))
+    fox.confirm_password_reset(email: "a@b.com", code: "654321", password: "new-password")
+    assert_equal "at8", fox.get_token
+
+    assert_equal "tr.auth.foxlogin.app", URI.parse(transport.calls[0].url).host
+  end
+
+  def test_mfa_required_is_returned_nothing_stored_and_verify_mfa_finishes_sign_in
+    transport = Support::MockTransport.new(
+      "/v1/client/sign_in" => { body: { "status" => "mfa_required", "mfa_token" => "mfa_abc" } },
+      "/v1/client/sign_in/mfa" => lambda { |call|
+        if call.json_body["mfa_token"] == "mfa_abc" && call.json_body["code"] == "123456"
+          { body: { "user" => Support::USER, **Support.token_pair(9) } }
+        else
+          { body: {} }
+        end
+      }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
+
+    result = fox.sign_in(email: "a@b.com", password: "pw")
+    assert_equal({ "status" => "mfa_required", "mfa_token" => "mfa_abc" }, result)
+    assert_equal :signed_out, fox.state[:status]
+
+    user = fox.verify_mfa(mfa_token: result["mfa_token"], code: "123456")
+    assert_equal "usr_eu_1", user["id"]
+    assert_equal "at9", fox.get_token
   end
 
   def test_sign_out_clears_locally_even_if_the_server_call_fails

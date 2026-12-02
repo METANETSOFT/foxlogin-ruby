@@ -74,15 +74,40 @@ module FoxLogin
     end
 
     def verify_sign_up(email:, code:)
-      session = post("/v1/client/sign_up/verify", { email: email, code: code })
+      complete_sign_in("/v1/client/sign_up/verify", { email: email, code: code })
+    end
+
+    def sign_in(email:, password:)
+      complete_sign_in("/v1/client/sign_in", { email: email, password: password })
+    end
+
+    # Second step when a sign-in-shaped call returned mfa_required: a TOTP
+    # or recovery code. Stores the session.
+    def verify_mfa(mfa_token:, code:)
+      session = post("/v1/client/sign_in/mfa", { mfa_token: mfa_token, code: code })
       save(session["user"], session)
       session["user"]
     end
 
-    def sign_in(email:, password:)
-      session = post("/v1/client/sign_in", { email: email, password: password })
-      save(session["user"], session)
-      session["user"]
+    # Emails a sign-in code. Always resolves to {"status" => "code_sent"}.
+    def send_sign_in_code(email:)
+      post("/v1/client/sign_in/email_code", { email: email })
+    end
+
+    # Signs in with the emailed code (passwordless).
+    def sign_in_with_code(email:, code:)
+      complete_sign_in("/v1/client/sign_in/email_code/verify", { email: email, code: code })
+    end
+
+    # Emails a password reset code. Always resolves to {"status" => "code_sent"}.
+    def start_password_reset(email:)
+      post("/v1/client/password_reset", { email: email })
+    end
+
+    # Sets the new password with the emailed code, ends all other sessions
+    # and signs in.
+    def confirm_password_reset(email:, code:, password:)
+      complete_sign_in("/v1/client/password_reset/confirm", { email: email, code: code, password: password })
     end
 
     # A valid access token, refreshed first when it expires within 60
@@ -152,6 +177,17 @@ module FoxLogin
     end
 
     private
+
+    # Posts a sign-in-shaped request and returns either
+    # {"status" => "signed_in", "user" => user} (and stores the session) or
+    # {"status" => "mfa_required", "mfa_token" => token} (stores nothing).
+    def complete_sign_in(path, body)
+      result = post(path, body)
+      return { "status" => "mfa_required", "mfa_token" => result["mfa_token"] } if result["status"] == "mfa_required"
+
+      save(result["user"], result)
+      { "status" => "signed_in", "user" => result["user"] }
+    end
 
     def do_refresh
       session = @mutex.synchronize { @session }
