@@ -24,9 +24,24 @@ class AdminTest < Minitest::Test
     assert_equal "usr_eu_9", error.details["user_id"]
   end
 
-  def test_admin_rejects_a_non_tenant_api_key
-    error = assert_raises(FoxLogin::Error) { FoxLogin::Admin.new(api_key: "pk_live_eu_x") }
-    assert_equal "invalid_api_key", error.code
+  def test_admin_accepts_a_secret_key_and_sends_it_as_bearer
+    transport = Support::MockTransport.new("/v1/applications/app_1/users/usr_eu_1" => { body: Support::USER })
+
+    admin = FoxLogin::Admin.new(api_key: "sk_live_eu_x", base_url: "https://api.test", transport: transport)
+    assert_equal "usr_eu_1", admin.users.get("app_1", "usr_eu_1")["id"]
+    assert_equal "Bearer sk_live_eu_x", transport.calls[0].headers["authorization"]
+
+    alias_admin = FoxLogin::Admin.new(secret_key: "sk_live_eu_y", base_url: "https://api.test", transport: transport)
+    alias_admin.users.get("app_1", "usr_eu_1")
+    assert_equal "Bearer sk_live_eu_y", transport.calls[1].headers["authorization"]
+  end
+
+  def test_admin_rejects_keys_that_are_not_secret_or_organization_keys
+    [{ api_key: "pk_live_eu_x" }, { secret_key: "pk_live_eu_x" }, {}].each do |kwargs|
+      error = assert_raises(FoxLogin::Error) { FoxLogin::Admin.new(**kwargs) }
+      assert_equal "invalid_api_key", error.code
+      assert_equal "Use a secret key (sk_live_…) or an organization API key (fk_live_…).", error.message
+    end
   end
 
   def test_applications_create_and_list

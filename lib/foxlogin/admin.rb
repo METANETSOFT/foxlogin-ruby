@@ -5,18 +5,30 @@ require "uri"
 module FoxLogin
   # Management API client for your backend.
   #
-  #   fox = FoxLogin::Admin.new(api_key: ENV.fetch("FOXLOGIN_API_KEY"))
-  #   app = fox.applications.create(name: "Anka Market", region: "TR")
-  #   user = fox.users.create(app["id"], email: "mehmet@anka.com.tr", country: "TR")
+  # Pass a secret key (+sk_live_…+) for one application, or an organization API key
+  # (+fk_live_…+) for all applications. +secret_key:+ and +api_key:+ are the same option;
+  # +secret_key:+ wins when both are given. Creating applications needs an organization key.
+  #
+  #   fox = FoxLogin::Admin.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
+  #   user = fox.users.create("app_...", email: "mehmet@anka.com.tr", country: "TR")
+  #
+  #   org = FoxLogin::Admin.new(api_key: ENV.fetch("FOXLOGIN_API_KEY")) # fk_live_...
+  #   app = org.applications.create(name: "Anka Market", region: "TR")
   class Admin
     attr_reader :applications, :users
 
-    def initialize(api_key:, base_url: nil, transport: nil)
-      unless api_key.to_s.start_with?("fk_")
-        raise FoxLogin::Error.new(status: 0, code: "invalid_api_key", message: "Use a tenant API key (fk_live_...).")
+    # @raise [FoxLogin::Error] code +invalid_api_key+ when the key starts with neither +sk_+ nor +fk_+
+    def initialize(api_key: nil, secret_key: nil, base_url: nil, transport: nil)
+      key = secret_key.nil? ? api_key : secret_key
+      unless key.to_s.start_with?("sk_", "fk_")
+        raise FoxLogin::Error.new(
+          status: 0,
+          code: "invalid_api_key",
+          message: "Use a secret key (sk_live_…) or an organization API key (fk_live_…)."
+        )
       end
 
-      @key = api_key
+      @key = key
       @base = (base_url || ISSUER).sub(%r{/\z}, "")
       @transport = transport || NetHttpTransport.new
       @applications = Applications.new(self)
