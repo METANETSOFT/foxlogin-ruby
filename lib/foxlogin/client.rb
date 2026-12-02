@@ -1,0 +1,225 @@
+# frozen_string_literal: true
+
+require "json"
+require "time"
+
+module FoxLogin
+  # End-user client: sign-up, sign-in, sessions. One instance per
+  # application.
+  #
+  #   fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_...")
+  #   fox.sign_up(email: email, password: password, country: "TR")
+  #   fox.verify_sign_up(email: email, code: code)
+  #   token = fox.get_token # send to your backend as "Bearer <token>"
+  class Client
+    Stored = Struct.new(:user, :refresh_token, :access_token, :expires_at)
+
+    attr_reader :base_url
+
+    def initialize(publishable_key:, base_url: nil, storage: nil, transport: nil)
+      @key = publishable_key
+      @base_url = (base_url || "https://#{FoxLogin.region_from_publishable_key(publishable_key)}.auth.foxlogin.app")
+                  .sub(%r{/\z}, "")
+      @storage = storage || MemoryStorage.new
+      @transport = transport || NetHttpTransport.new
+      @storage_key = "foxlogin:#{publishable_key[0, 24]}"
+
+      @mutex = Mutex.new
+      @refresh_cv = ConditionVariable.new
+      @refreshing = false
+      @refresh_result = nil
+      @refresh_error = nil
+      @listeners = []
+      @session = nil
+
+      raw = @storage.get(@storage_key)
+      if raw
+        begin
+          @session = load_session(raw)
+        rescue StandardError
+          @storage.remove(@storage_key)
+        end
+      end
+    end
+
+    # {status: :signed_in, user: user} or {status: :signed_out}.
+    def state
+      session = @mutex.synchronize { @session }
+      session ? { status: :signed_in, user: session.user } : { status: :signed_out }
+    end
+
+    # The signed-in user, or nil.
+    def user
+      @mutex.synchronize { @session&.user }
+    end
+
+    # Called on sign-in, refresh and sign-out. Returns the listener, which
+    # can be passed to #off_change.
+    def on_change(listener = nil, &block)
+      listener ||= block
+      @mutex.synchronize { @listeners << listener }
+      listener
+    end
+
+    def off_change(listener)
+      @mutex.synchronize { @listeners.delete(listener) }
+    end
+
+    # Always resolves to {"status" => "verification_sent"}, even when the
+    # address already has an account.
+    def sign_up(email:, password:, country:, name: nil)
+      body = { email: email, password: password, country: country }
+      body[:name] = name if name
+      post("/v1/client/sign_up", body)
+    end
+
+    def verify_sign_up(email:, code:)
+      session = post("/v1/client/sign_up/verify", { email: email, code: code })
+      save(session["user"], session)
+      session["user"]
+    end
+
+    def sign_in(email:, password:)
+      session = post("/v1/client/sign_in", { email: email, password: password })
+      save(session["user"], session)
+      session["user"]
+    end
+
+    # A valid access token, refreshed first when it expires within 60
+    # seconds; nil when signed out. Concurrent calls share one refresh
+    # (refresh tokens rotate, so two parallel refreshes would end the
+    # session).
+    def get_token
+      session = @mutex.synchronize { @session }
+      return nil unless session
+      return session.access_token if session.expires_at - Time.now.to_f > 60
+
+      refresh
+    end
+
+    # Forces a refresh. Signs out on an invalid refresh token. Only one
+    # refresh runs at a time; other callers block and share its result.
+    def refresh
+      owner = false
+      @mutex.synchronize do
+        if @refreshing
+          @refresh_cv.wait(@mutex) while @refreshing
+        else
+          @refreshing = true
+          owner = true
+        end
+      end
+
+      unless owner
+        error, result = @mutex.synchronize { [@refresh_error, @refresh_result] }
+        raise error if error
+
+        return result
+      end
+
+      begin
+        result = do_refresh
+        @mutex.synchronize do
+          @refresh_result = result
+          @refresh_error = nil
+        end
+        result
+      rescue StandardError => e
+        @mutex.synchronize do
+          @refresh_error = e
+          @refresh_result = nil
+        end
+        raise
+      ensure
+        @mutex.synchronize do
+          @refreshing = false
+          @refresh_cv.broadcast
+        end
+      end
+    end
+
+    # Ends the session on the server and locally.
+    def sign_out
+      session = @mutex.synchronize { @session }
+      clear
+      return unless session
+
+      begin
+        post("/v1/client/sign_out", { refresh_token: session.refresh_token })
+      rescue FoxLogin::Error
+        # already signed out locally; the server session expires on its own
+      end
+    end
+
+    private
+
+    def do_refresh
+      session = @mutex.synchronize { @session }
+      return nil unless session
+
+      begin
+        pair = post("/v1/client/token", { refresh_token: session.refresh_token })
+      rescue FoxLogin::Error => e
+        if e.status == 401
+          clear
+          return nil
+        end
+        raise
+      end
+      save(session.user, pair)
+      pair["access_token"]
+    end
+
+    def post(path, body)
+      Http.request(
+        @transport,
+        "POST",
+        "#{@base_url}#{path}",
+        headers: { "x-fox-publishable-key" => @key },
+        json_body: body
+      )
+    end
+
+    def save(user, token_pair)
+      session = Stored.new(
+        user,
+        token_pair["refresh_token"],
+        token_pair["access_token"],
+        Time.now.to_f + token_pair["expires_in"]
+      )
+      @mutex.synchronize { @session = session }
+      @storage.set(@storage_key, dump_session(session))
+      emit
+    end
+
+    def clear
+      had = @mutex.synchronize do
+        existed = !@session.nil?
+        @session = nil
+        existed
+      end
+      @storage.remove(@storage_key)
+      emit if had
+    end
+
+    def emit
+      current = state
+      listeners = @mutex.synchronize { @listeners.dup }
+      listeners.each { |listener| listener.call(current) }
+    end
+
+    def dump_session(session)
+      JSON.generate(
+        "user" => session.user,
+        "refresh_token" => session.refresh_token,
+        "access_token" => session.access_token,
+        "expires_at" => session.expires_at
+      )
+    end
+
+    def load_session(raw)
+      data = JSON.parse(raw)
+      Stored.new(data["user"], data["refresh_token"], data["access_token"], data["expires_at"])
+    end
+  end
+end

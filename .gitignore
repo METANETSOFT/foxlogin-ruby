@@ -1,0 +1,8 @@
+/.bundle/
+/vendor/bundle/
+/pkg/
+/.yardoc
+/_yardoc/
+/doc/
+/.rspec_status
+*.gem

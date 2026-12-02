@@ -1,0 +1,95 @@
+# foxlogin
+
+Official Ruby SDK for [Fox Login](https://foxlogin.app): hosted login where each user's data
+is stored in their own region (EU or Türkiye).
+
+```sh
+gem install foxlogin
+# or, in a Gemfile:
+gem "foxlogin"
+```
+
+Ruby 3.0+. Uses `net/http` (stdlib) with an injectable transport, and the `jwt` + `jwt-eddsa` +
+`ed25519` gems for EdDSA token verification.
+
+## Client: sign users in
+
+```ruby
+require "foxlogin"
+
+# The region comes from the key: pk_live_tr_... talks to tr.auth.foxlogin.app.
+fox = FoxLogin::Client.new(publishable_key: "pk_live_tr_...")
+
+fox.sign_up(email: email, password: password, country: "TR", name: name) # always "verification_sent"
+user = fox.verify_sign_up(email: email, code: code)                      # 6-digit code from the email
+
+fox.sign_in(email: email, password: password)
+fox.on_change { |state| puts state[:status] }
+
+# Send this to your backend; it refreshes itself before it expires.
+token = fox.get_token
+
+fox.sign_out
+```
+
+Sessions live in memory by default (`FoxLogin::MemoryStorage`). Pass `storage:` with your own
+object implementing `#get(key)`, `#set(key, value)` and `#remove(key)` to persist them.
+
+`FoxLogin::Client` is thread-safe: concurrent `#get_token` calls from multiple threads share a
+single in-flight refresh (`Mutex` + `ConditionVariable`), since refresh tokens rotate and two
+parallel refreshes would otherwise end the session.
+
+## Server: check tokens and manage users
+
+```ruby
+claims = FoxLogin.verify_token(bearer_token, application_id: "app_...")
+# claims["sub"] = user id, claims["rgn"] = "TR", claims["labels"] = {"store" => "..."}
+
+admin = FoxLogin::Admin.new(api_key: ENV.fetch("FOXLOGIN_API_KEY"))
+app = admin.applications.create(name: "Anka Market", region: "TR")
+user = admin.users.create(app["id"], email: "mehmet@anka.com.tr", country: "TR")
+```
+
+`FoxLogin.verify_token` accepts only EdDSA (Ed25519) tokens issued by
+`https://api.foxlogin.app`, caches the public keys for an hour and refetches them once when it
+sees a new key id. Pass `keys:` to verify offline against a fixed JWKS document (useful in
+tests).
+
+### Rack middleware
+
+```ruby
+class FoxLoginAuth
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    header = env["HTTP_AUTHORIZATION"].to_s
+    if header.start_with?("Bearer ")
+      begin
+        env["foxlogin.claims"] = FoxLogin.verify_token(header.sub("Bearer ", ""))
+      rescue FoxLogin::Error => e
+        return [401, { "content-type" => "application/json" }, [{ error: e.code }.to_json]]
+      end
+    end
+    @app.call(env)
+  end
+end
+
+use FoxLoginAuth
+```
+
+## Errors
+
+Every failure raises `FoxLogin::Error` with `status`, `code` (`invalid_credentials`,
+`invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
+`wrong_application`, ...), `message`, `retryable` and `retry_after` (seconds).
+
+## Other languages
+
+JavaScript/TypeScript, Python, Go, PHP, Java, .NET, Rust, Swift, Kotlin and Dart SDKs follow
+the same contract: see [SDK-SPEC.md](../SDK-SPEC.md).
+
+## License
+
+MIT © METANETSOFT
