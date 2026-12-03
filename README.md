@@ -57,6 +57,38 @@ object implementing `#get(key)`, `#set(key, value)` and `#remove(key)` to persis
 single in-flight refresh (`Mutex` + `ConditionVariable`), since refresh tokens rotate and two
 parallel refreshes would otherwise end the session.
 
+### Sign in with Google
+
+```ruby
+# Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
+state = SecureRandom.hex(16)                       # keep it in the user's session
+redirect_to fox.google_sign_in_url(redirect_uri: "https://your.app/auth/callback", state: state)
+
+# https://your.app/auth/callback — compare params["state"] first, then:
+if params["fox_code"]
+  result = fox.exchange_google_code(code: params["fox_code"])     # "signed_in" or "mfa_required"
+elsif params["fox_status"] == "country_required"
+  result = fox.complete_google_sign_up(ticket: params["fox_ticket"], country: "TR") # ask the user
+elsif params["fox_error"]
+  # e.g. "access_denied"
+end
+```
+
+Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
+the same in both cases.
+
+### Sign-up fields
+
+```ruby
+app = fox.get_app_config   # sign-in methods, providers and user fields of the application
+# app["user_fields"]["fields"]["username"]["mode"] == "required" -> show a required username input
+fox.sign_up(email: email, password: password, country: "TR", profile: { "username" => "ayse", "plan" => "pro" })
+```
+
+A missing or invalid field raises `FoxLogin::Error` with code `missing_field` / `invalid_field`
+(400) or `field_taken` (409); `err.details["field"]` names the field. A sign-in method that is
+off answers `method_disabled` (403).
+
 ## Server: check tokens and manage users
 
 ```ruby

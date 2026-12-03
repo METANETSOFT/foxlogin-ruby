@@ -2,6 +2,7 @@
 
 require "json"
 require "time"
+require "uri"
 
 module FoxLogin
   # End-user client: sign-up, sign-in, sessions. One instance per
@@ -65,11 +66,21 @@ module FoxLogin
       @mutex.synchronize { @listeners.delete(listener) }
     end
 
+    # The application's public configuration (GET /v1/client/app): name,
+    # region, which sign-in methods are on ("sign_in"), the providers and
+    # the user fields the sign-up form should show ("user_fields", each
+    # with mode "off" / "optional" / "required"). Returns the parsed Hash.
+    def get_app_config
+      Http.request(@transport, "GET", "#{@base_url}/v1/client/app", headers: { "x-fox-publishable-key" => @key })
+    end
+
     # Always resolves to {"status" => "verification_sent"}, even when the
-    # address already has an account.
-    def sign_up(email:, password:, country:, name: nil)
+    # address already has an account. +profile+ holds the values of the
+    # application's user fields (see #get_app_config).
+    def sign_up(email:, password:, country:, name: nil, profile: nil)
       body = { email: email, password: password, country: country }
       body[:name] = name if name
+      body[:profile] = profile if profile
       post("/v1/client/sign_up", body)
     end
 
@@ -108,6 +119,32 @@ module FoxLogin
     # and signs in.
     def confirm_password_reset(email:, code:, password:)
       complete_sign_in("/v1/client/password_reset/confirm", { email: email, code: code, password: password })
+    end
+
+    # The URL that starts Google sign-in; redirect the browser to it.
+    # +redirect_uri+ must be one of the application's redirect URLs. Fox
+    # Login picks the Google app itself (its own, or the application's own
+    # when set up in the dashboard), so the URL is the same in both modes.
+    # Keep +state+ in the user's session and compare it on return.
+    def google_sign_in_url(redirect_uri:, state: nil, country: nil)
+      query = { "publishable_key" => @key, "redirect_uri" => redirect_uri }
+      query["state"] = state if state && !state.empty?
+      query["country"] = country if country && !country.empty?
+      "#{@base_url}/v1/oauth/google/start?#{URI.encode_www_form(query)}"
+    end
+
+    # On the redirect URI: exchanges the +fox_code+ query parameter for a
+    # session; returns "signed_in" or "mfa_required" like #sign_in. When the
+    # return carries fox_status=country_required and +fox_ticket+ instead,
+    # ask the user's country and call #complete_google_sign_up; +fox_error+
+    # means the sign-in did not finish.
+    def exchange_google_code(code:)
+      complete_sign_in("/v1/client/oauth/token", { code: code })
+    end
+
+    # New Google user: creates the account in the chosen country and signs in.
+    def complete_google_sign_up(ticket:, country:)
+      complete_sign_in("/v1/client/oauth/complete", { ticket: ticket, country: country })
     end
 
     # A valid access token, refreshed first when it expires within 60

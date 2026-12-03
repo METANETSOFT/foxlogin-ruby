@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — 2026-12-03
+
+- Google sign-in: `google_sign_in_url(redirect_uri:, state:, country:)`,
+  `exchange_google_code(code:)` (the `fox_code` on the redirect URI; returns `signed_in` or
+  `mfa_required`) and `complete_google_sign_up(ticket:, country:)` for a new user whose country
+  is needed. Works the same with Fox Login's Google app and with an application's own Google app.
+- `get_app_config` returns the application's sign-in methods, providers and user fields;
+  `sign_up` takes `profile:` with the values of those fields. The user hash's `"profile"` holds
+  them.
+- New error codes `method_disabled`, `missing_field`, `invalid_field` and `field_taken` arrive
+  as `FoxLogin::Error`; `details["field"]` names the field.
+
 ## 0.3.1 — 2026-12-02
 
 - `FoxLogin::Admin` accepts per-application secret keys (`sk_live_…`) as well as organization

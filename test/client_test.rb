@@ -140,4 +140,62 @@ class ClientTest < Minitest::Test
     fox.sign_out
     assert_equal :signed_out, fox.state[:status]
   end
+
+  APP_CONFIG = {
+    "id" => "app_1", "name" => "A", "region" => "EU",
+    "sign_in" => { "password" => true, "email_code" => false },
+    "providers" => { "google" => { "enabled" => true } },
+    "user_fields" => { "fields" => { "username" => { "mode" => "required", "editable" => true } }, "custom" => [] },
+    "country_restriction" => { "mode" => "all", "countries" => [] }
+  }.freeze
+
+  def test_google_start_url_code_exchange_country_step_and_app_config
+    transport = Support::MockTransport.new(
+      "/v1/client/oauth/token" => lambda { |call|
+        { body: call.json_body["code"] == "fx1" ? { "user" => Support::USER, **Support.token_pair(7) } : {} }
+      },
+      "/v1/client/oauth/complete" => { body: { "user" => Support::USER.merge("country" => "TR"), **Support.token_pair(8) } },
+      "/v1/client/app" => { body: APP_CONFIG }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
+
+    url = URI.parse(fox.google_sign_in_url(redirect_uri: "https://a.example/cb", state: "s1", country: "TR"))
+    assert_equal "https://eu.auth.foxlogin.app/v1/oauth/google/start", "#{url.scheme}://#{url.host}#{url.path}"
+    query = URI.decode_www_form(url.query).to_h
+    assert_equal({ "publishable_key" => "pk_live_eu_x", "redirect_uri" => "https://a.example/cb",
+                   "state" => "s1", "country" => "TR" }, query)
+    refute_includes fox.google_sign_in_url(redirect_uri: "https://a.example/cb"), "state="
+
+    assert_equal "signed_in", fox.exchange_google_code(code: "fx1")["status"]
+    assert_equal "at7", fox.get_token
+    assert_equal "pk_live_eu_x", transport.calls[0].headers["x-fox-publishable-key"]
+    assert_equal "TR", fox.complete_google_sign_up(ticket: "fxc_1", country: "TR")["user"]["country"]
+    assert_equal({ "ticket" => "fxc_1", "country" => "TR" }, transport.calls[1].json_body)
+
+    app = fox.get_app_config
+    assert_equal false, app["sign_in"]["email_code"]
+    assert_equal "required", app["user_fields"]["fields"]["username"]["mode"]
+    assert_equal "GET", transport.calls[2].method
+  end
+
+  def test_sign_up_sends_profile_and_field_errors_expose_details
+    transport = Support::MockTransport.new(
+      "/v1/client/sign_up" => lambda { |call|
+        if call.json_body["profile"]["username"] == "ayse"
+          { status: 202, body: { "status" => "verification_sent" } }
+        else
+          { status: 409, body: { "error" => { "code" => "field_taken", "message" => "Taken", "details" => { "field" => "username" } } } }
+        end
+      }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
+    fox.sign_up(email: "a@b.com", password: "pw", country: "TR", profile: { "username" => "ayse", "plan" => "pro" })
+    assert_equal({ "username" => "ayse", "plan" => "pro" }, transport.calls[0].json_body["profile"])
+    err = assert_raises(FoxLogin::Error) do
+      fox.sign_up(email: "b@b.com", password: "pw", country: "TR", profile: { "username" => "taken" })
+    end
+    assert_equal 409, err.status
+    assert_equal "field_taken", err.code
+    assert_equal "username", err.details["field"]
+  end
 end
