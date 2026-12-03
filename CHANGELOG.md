@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 — 2026-12-04
+
+This gem skipped 0.5.0; its profile calls ship here.
+
+- Multi-region: users are stored in their country's region. `sign_up` sends to the region of
+  `country` (and retries once at the host a `wrong_region` answer names); `sign_in`, email codes
+  and password reset ask `/v1/client/locate` first; refresh, sign-out, 2FA and profile calls go
+  to the session's region; `exchange_google_code(code:, region:)` exchanges at `fox_region`.
+  New `region_for_country(country)` and the `region_hosts:` option. `get_app_config` is cached.
+- `FoxLogin.valid_email?`, `FoxLogin.valid_phone?`, `FoxLogin.normalize_phone`,
+  `FoxLogin.valid_username?` (international phone numbers with the country code) and
+  `check_availability(field:, value:)` for usernames and phone numbers. `sign_up` rejects a
+  malformed email (`invalid_email`) or phone (`invalid_field`) before sending.
+- `get_profile` and `update_profile(name:, profile:)`: the signed-in user reads and changes
+  their own details (only fields the application marks "user can edit").
+
 ## 0.4.0 — 2026-12-03
 
 - Google sign-in: `google_sign_in_url(redirect_uri:, state:, country:)`,

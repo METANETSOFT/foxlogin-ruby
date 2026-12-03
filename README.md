@@ -57,6 +57,36 @@ object implementing `#get(key)`, `#set(key, value)` and `#remove(key)` to persis
 single in-flight refresh (`Mutex` + `ConditionVariable`), since refresh tokens rotate and two
 parallel refreshes would otherwise end the session.
 
+### Where users are stored
+
+You never pick a region. Each user is stored in the region of the country they choose at
+sign-up (Türkiye → TR, every other country → EU), and the client sends every call to the right
+place: sign-up to the country's region, sign-in and codes to the region that has the address,
+session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same for
+every user.
+
+```ruby
+fox.region_for_country("TR") # => "TR"
+# Tests or self-hosting: point regions at your own hosts.
+fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_...",
+                           region_hosts: { "EU" => "http://localhost:8081", "TR" => "http://localhost:8082" })
+```
+
+### Check input before sending
+
+```ruby
+FoxLogin.valid_email?("ayse@anka.com.tr")      # => true
+FoxLogin.normalize_phone("+90 532 123 45 67")  # => "+905321234567" (the country code is required)
+FoxLogin.valid_phone?("0532 123 45 67")        # => false
+FoxLogin.valid_username?("ece")                # => true
+fox.check_availability(field: "username", value: "ece") # => {"available" => true, ...}
+```
+
+`check_availability` works for usernames and phone numbers (unique in the application across
+all regions). Email addresses are never checked this way, so nobody can find out which
+addresses have accounts. `sign_up` raises `FoxLogin::Error` with code `invalid_email` or
+`invalid_field` (`details["field"] == "phone"`) before sending a malformed email or phone.
+
 ### Sign in with Google
 
 ```ruby
@@ -66,7 +96,8 @@ redirect_to fox.google_sign_in_url(redirect_uri: "https://your.app/auth/callback
 
 # https://your.app/auth/callback — compare params["state"] first, then:
 if params["fox_code"]
-  result = fox.exchange_google_code(code: params["fox_code"])     # "signed_in" or "mfa_required"
+  # "signed_in" or "mfa_required"; the code is exchanged at the user's region (fox_region)
+  result = fox.exchange_google_code(code: params["fox_code"], region: params["fox_region"])
 elsif params["fox_status"] == "country_required"
   result = fox.complete_google_sign_up(ticket: params["fox_ticket"], country: "TR") # ask the user
 elsif params["fox_error"]
@@ -88,6 +119,16 @@ fox.sign_up(email: email, password: password, country: "TR", profile: { "usernam
 A missing or invalid field raises `FoxLogin::Error` with code `missing_field` / `invalid_field`
 (400) or `field_taken` (409); `err.details["field"]` names the field. A sign-in method that is
 off answers `method_disabled` (403).
+
+### Users edit their profile
+
+```ruby
+me = fox.get_profile
+fox.update_profile(name: "Ece", profile: { "username" => "ece" }) # only "user can edit" fields
+```
+
+Both need a signed-in user (`signed_out`, 401, otherwise) and update the stored user. Errors:
+`field_not_editable`, `missing_field`, `invalid_field` (400) and `field_taken` (409).
 
 ## Server: check tokens and manage users
 
