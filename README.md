@@ -39,8 +39,8 @@ token = fox.get_token
 fox.sign_out
 ```
 
-Passwordless sign-in and password reset return the same `{"status" => "signed_in" | "mfa_required"}`
-shape:
+Passwordless sign-in and password reset return the same
+`{"status" => "signed_in" | "mfa_required" | "mfa_setup_required"}` shape:
 
 ```ruby
 fox.send_sign_in_code(email: email)                            # always "code_sent"
@@ -105,8 +105,67 @@ elsif params["fox_error"]
 end
 ```
 
+Or let `handle_redirect` read the parameters (a URL string or a params Hash) and do all of it:
+
+```ruby
+r = fox.handle_redirect(request.url, state: session[:fox_state]) # nil when not a Fox Login return
+case r&.fetch("status")
+when "country_required"
+  fox.complete_google_sign_up(ticket: r["ticket"], country: "TR") # ask the user first
+when "profile_required"
+  # The application requires fields Google doesn't give (r["fields"], e.g. ["username"]).
+  # Ask for them (and the country when r["country"] is nil); fix errors and send again.
+  fox.complete_google_sign_up(ticket: r["ticket"], country: r["country"] || "TR",
+                              profile: { "username" => "ada" })
+when "mfa_required"
+  fox.verify_mfa(mfa_token: r["mfa_token"], code: code)
+end
+```
+
+`fox_error` raises `FoxLogin::Error` with that code; a different `state` raises `invalid_state`.
+
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
 the same in both cases.
+
+### Sign in with an SMS code
+
+```ruby
+# Dashboard > Login settings > SMS. Users need a phone number in their profile.
+fox.send_sms_code(phone: "+905321234567")                  # always "code_sent"
+result = fox.sign_in_with_sms(phone: "+905321234567", code: code)
+```
+
+A malformed number raises `invalid_field` before sending. The code is sent from, and checked
+in, the region of the user with that number.
+
+### Only some countries (IP check)
+
+```ruby
+# Dashboard > Login settings > General: "Only listed countries" + IP check (sign-up, sign-in).
+ip = fox.check_ip # => {"country" => "US", "sign_up_allowed" => false, "sign_in_allowed" => true, "ip_check" => true}
+puts "Sign-up is not available in your country." unless ip["sign_up_allowed"]
+# The server refuses anyway with FoxLogin::Error code "ip_country_not_allowed" (403).
+```
+
+### Two-factor authentication
+
+```ruby
+# The signed-in user turns 2FA on in their settings:
+setup = fox.setup_totp                         # show setup["otpauth_url"] as a QR code
+done = fox.enable_totp(code: code)             # first code from the app
+done["recovery_codes"]                         # show them once
+fox.disable_totp(code: code)
+
+# Application policy "required" (dashboard > Login settings > 2FA): a user without 2FA sets
+# it up during sign-in, before getting a session.
+result = fox.sign_in(email: email, password: password)
+if result["status"] == "mfa_setup_required"
+  setup = fox.setup_totp(mfa_token: result["mfa_token"])
+  done = fox.enable_totp(code: code, mfa_token: result["mfa_token"]) # signed in: done["user"]
+end
+```
+
+`recovery_codes` is empty when the application turned recovery codes off.
 
 ### Sign-up fields
 

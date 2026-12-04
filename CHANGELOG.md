@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 — 2026-12-04
+
+Covers JS SDK 0.7.0–0.9.0 (this gem skipped 0.7.0 and 0.8.0).
+
+- Two-factor: `setup_totp` (`{"secret", "otpauth_url"}`), `enable_totp(code:)`
+  (`{"recovery_codes", "user"}`) and `disable_totp(code:)` for the signed-in user. Sign-in can
+  return `mfa_setup_required` (application policy "required"); `setup_totp(mfa_token:)` and
+  `enable_totp(code:, mfa_token:)` then finish the sign-in and store the session.
+  `recovery_codes` is empty when the application turned them off.
+- Google: new `handle_redirect(url_or_params, state:)` reads the return parameters and signs in,
+  or returns `country_required` / `profile_required` (with `fields` and `country`, nil when
+  unknown); raises on `fox_error` and on a different `state` (`invalid_state`).
+  `complete_google_sign_up(ticket:, country: nil, profile: nil)`: `country` is optional when the
+  redirect carried one; a malformed profile phone raises `invalid_field` before sending.
+- `check_ip`: the visitor's IP country and whether the application allows sign-up and sign-in
+  from there (`{"country", "sign_up_allowed", "sign_in_allowed", "ip_check"}`). The server
+  refuses with `ip_country_not_allowed` (403).
+- SMS sign-in: `send_sms_code(phone:)` (normalises the number, `invalid_field` when malformed,
+  sends to the region of the user with that number) and `sign_in_with_sms(phone:, code:)`.
+
 ## 0.6.0 — 2026-12-04
 
 This gem skipped 0.5.0; its profile calls ship here.

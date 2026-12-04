@@ -135,12 +135,8 @@ module FoxLogin
         raise FoxLogin::Error.new(status: 0, code: "invalid_email", message: "Enter a valid email address.",
                                   details: { "field" => "email" })
       end
-      phone = profile.is_a?(Hash) ? (profile.key?("phone") ? profile["phone"] : profile[:phone]) : nil
-      if phone.is_a?(String) && !phone.strip.empty? && FoxLogin.normalize_phone(phone).nil?
-        raise FoxLogin::Error.new(status: 0, code: "invalid_field",
-                                  message: "phone: an international number such as +905321234567.",
-                                  details: { "field" => "phone" })
-      end
+      phone = profile_phone(profile)
+      raise invalid_phone_error if phone.is_a?(String) && !phone.strip.empty? && FoxLogin.normalize_phone(phone).nil?
 
       body = { email: email, password: password, country: country }
       body[:name] = name if name
@@ -213,7 +209,8 @@ module FoxLogin
     end
 
     # On the redirect URI: exchanges the +fox_code+ query parameter for a
-    # session; returns "signed_in" or "mfa_required" like #sign_in. When the
+    # session; returns "signed_in", "mfa_required" or "mfa_setup_required"
+    # like #sign_in (#handle_redirect does this and the other cases for you). When the
     # return carries fox_status=country_required and +fox_ticket+ instead,
     # ask the user's country and call #complete_google_sign_up; +fox_error+
     # means the sign-in did not finish. Pass the +fox_region+ query
@@ -223,9 +220,129 @@ module FoxLogin
       complete_sign_in("/v1/client/oauth/token", { code: code }, host)
     end
 
-    # New Google user: creates the account in the chosen country and signs in.
-    def complete_google_sign_up(ticket:, country:)
-      complete_sign_in("/v1/client/oauth/complete", { ticket: ticket, country: country })
+    # On the redirect URI: reads the Fox Login query parameters (pass the
+    # full URL, or the query parameters as a Hash such as Rails' +params+)
+    # and finishes what they ask for. Returns +nil+ when they are not a Fox
+    # Login return; otherwise
+    # - signs in (+fox_code+, exchanged at +fox_region+): "signed_in",
+    #   "mfa_required" or "mfa_setup_required" like #sign_in;
+    # - {"status" => "country_required", "ticket" => ...}: ask the user's
+    #   country, then call #complete_google_sign_up;
+    # - {"status" => "profile_required", "ticket" => ..., "fields" => [...],
+    #   "country" => "DE" or nil}: the application requires fields Google
+    #   does not give; ask for them (and the country when nil), then call
+    #   #complete_google_sign_up.
+    # +fox_error+ raises FoxLogin::Error with that code. Pass the +state+ you
+    # kept in the user's session as +state:+; a different one raises
+    # +invalid_state+.
+    def handle_redirect(url_or_params, state: nil)
+      q = redirect_params(url_or_params)
+      return nil unless q.key?("fox_code") || q.key?("fox_status") || q.key?("fox_error")
+
+      if state && !state.to_s.empty? && q["state"] != state.to_s
+        raise FoxLogin::Error.new(status: 400, code: "invalid_state",
+                                  message: "The sign-in did not start in this browser. Start again.")
+      end
+      err = q["fox_error"]
+      if err && !err.empty?
+        raise FoxLogin::Error.new(status: 400, code: err, message: "Google sign-in did not finish (#{err}).",
+                                  retryable: err != "access_denied")
+      end
+      case q["fox_status"]
+      when "country_required"
+        return { "status" => "country_required", "ticket" => q["fox_ticket"] || "" }
+      when "profile_required"
+        country = q["fox_country"]
+        return { "status" => "profile_required", "ticket" => q["fox_ticket"] || "",
+                 "fields" => (q["fox_fields"] || "").split(",").reject(&:empty?),
+                 "country" => country && !country.empty? ? country : nil }
+      end
+      exchange_google_code(code: q["fox_code"], region: q["fox_region"])
+    end
+
+    # New Google user: creates the account and signs in. +country+ is needed
+    # unless the redirect carried one (+profile_required+ with a country);
+    # +profile+ holds the required fields from +profile_required+ (and
+    # optional ones). Field errors (+missing_field+, +invalid_field+,
+    # +field_taken+) can be fixed and sent again with the same ticket. A
+    # malformed profile phone raises +invalid_field+ before sending.
+    def complete_google_sign_up(ticket:, country: nil, profile: nil)
+      phone = profile_phone(profile)
+      raise invalid_phone_error if phone.is_a?(String) && !phone.strip.empty? && FoxLogin.normalize_phone(phone).nil?
+
+      body = { ticket: ticket }
+      body[:country] = country if country
+      body[:profile] = profile if profile
+      complete_sign_in("/v1/client/oauth/complete", body)
+    end
+
+    # The visitor's IP country and whether the application lets them sign up
+    # / sign in from there (dashboard: Login settings > General > only listed
+    # countries + IP check). Use it to explain before the form; the server
+    # enforces it anyway (+ip_country_not_allowed+, 403). Returns
+    # {"country" => "US" or nil, "sign_up_allowed" => bool,
+    # "sign_in_allowed" => bool, "ip_check" => bool}.
+    def check_ip
+      r = Http.request(@transport, "GET", "#{@base_url}/v1/client/ip", headers: { "x-fox-publishable-key" => @key })
+      r = {} unless r.is_a?(Hash)
+      {
+        "country" => r["country"],
+        "sign_up_allowed" => r["sign_up_allowed"],
+        "sign_in_allowed" => r["sign_in_allowed"],
+        "ip_check" => r["ip_check"]
+      }
+    end
+
+    # Starts two-factor setup: returns {"secret" => ..., "otpauth_url" =>
+    # "otpauth://..."} (show the URL as a QR code). For the signed-in user,
+    # or with +mfa_token+ from +mfa_setup_required+ during a sign-in in an
+    # application that requires 2FA. Not active until #enable_totp.
+    def setup_totp(mfa_token: nil)
+      r = mfa_call("/v1/client/mfa/totp/setup", {}, mfa_token) || {}
+      { "secret" => r["secret"], "otpauth_url" => r["otpauth_url"] }
+    end
+
+    # Turns 2FA on with the first code from the authenticator app. Returns
+    # {"recovery_codes" => [...], "user" => user or nil}: the one-time
+    # recovery codes (empty when the application turned them off), show
+    # them once. With +mfa_token+ the waiting sign-in finishes too: the
+    # session is stored and "user" is the signed-in user.
+    def enable_totp(code:, mfa_token: nil)
+      r = mfa_call("/v1/client/mfa/totp/enable", { code: code }, mfa_token) || {}
+      user = nil
+      if mfa_token && r["user"] && r["access_token"]
+        host = @mutex.synchronize { @mfa_hosts.delete(mfa_token) } || @base_url
+        save(r["user"], r, host)
+        user = r["user"]
+      end
+      { "recovery_codes" => r["recovery_codes"] || [], "user" => user }
+    end
+
+    # Turns 2FA off for the signed-in user; needs a current code (or a
+    # recovery code).
+    def disable_totp(code:)
+      mfa_call("/v1/client/mfa/totp/disable", { code: code })
+      nil
+    end
+
+    # SMS sign-in, step 1: sends a 6-digit code to the user with this phone
+    # number (international format, e.g. "+905321234567"). Always resolves
+    # to {"status" => "code_sent"}, also when no account has the number.
+    # Needs SMS sign-in turned on for the application. A malformed number
+    # raises +invalid_field+ (status 0, nothing sent).
+    def send_sms_code(phone:)
+      normalized = FoxLogin.normalize_phone(phone)
+      raise invalid_phone_error unless normalized
+
+      post("/v1/client/sign_in/sms", { phone: normalized }, host_for_phone(normalized))
+    end
+
+    # SMS sign-in, step 2: the code from the SMS signs the user in (or asks
+    # for 2FA), like #sign_in.
+    def sign_in_with_sms(phone:, code:)
+      normalized = FoxLogin.normalize_phone(phone) || phone
+      complete_sign_in("/v1/client/sign_in/sms/verify", { phone: normalized, code: code },
+                       host_for_phone(normalized))
     end
 
     # A valid access token, refreshed first when it expires within 60
@@ -332,12 +449,13 @@ module FoxLogin
 
     # Posts a sign-in-shaped request and returns either
     # {"status" => "signed_in", "user" => user} (and stores the session) or
-    # {"status" => "mfa_required", "mfa_token" => token} (stores nothing).
+    # {"status" => "mfa_required" | "mfa_setup_required", "mfa_token" => token}
+    # (stores nothing).
     def complete_sign_in(path, body, host = @base_url)
       result = post(path, body, host)
-      if result["status"] == "mfa_required"
+      if %w[mfa_required mfa_setup_required].include?(result["status"])
         @mutex.synchronize { @mfa_hosts[result["mfa_token"]] = host }
-        return { "status" => "mfa_required", "mfa_token" => result["mfa_token"] }
+        return { "status" => result["status"], "mfa_token" => result["mfa_token"] }
       end
 
       # The session belongs to the user's region (a Google sign-up may be created elsewhere).
@@ -386,6 +504,68 @@ module FoxLogin
       host = @host_overrides[located["region"].upcase] || located["host"].sub(%r{/\z}, "")
       @mutex.synchronize { @email_hosts[key] = host }
       host
+    end
+
+    # The region host of the user with this phone number (SMS sign-in),
+    # located once per number like #host_for_email.
+    def host_for_phone(phone)
+      key = "phone:#{FoxLogin.normalize_phone(phone) || phone.to_s.strip}"
+      known = @mutex.synchronize { @email_hosts[key] }
+      return known if known
+
+      begin
+        located = post("/v1/client/locate", { phone: phone })
+      rescue FoxLogin::Error => e
+        raise if %w[rate_limited invalid_publishable_key].include?(e.code)
+
+        return @base_url
+      end
+      return @base_url unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
+
+      host = @host_overrides[located["region"].upcase] || located["host"].sub(%r{/\z}, "")
+      @mutex.synchronize { @email_hosts[key] = host }
+      host
+    end
+
+    # A 2FA call with the access token, or (during a sign-in) with the setup
+    # +mfa_token+ in the body, sent to the host that issued it.
+    def mfa_call(path, body, mfa_token = nil)
+      if mfa_token
+        host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+        return post(path, body.merge(mfa_token: mfa_token), host)
+      end
+      token = get_token
+      raise signed_out_error unless token
+
+      Http.request(@transport, "POST", "#{session_host}#{path}",
+                   headers: { "x-fox-publishable-key" => @key, "authorization" => "Bearer #{token}" },
+                   json_body: body)
+    end
+
+    # Query parameters of a redirect URL (String) or a params Hash, as a
+    # Hash with String keys and String values.
+    def redirect_params(url_or_params)
+      if url_or_params.respond_to?(:to_unsafe_h)
+        url_or_params = url_or_params.to_unsafe_h
+      end
+      if url_or_params.is_a?(Hash)
+        return url_or_params.each_with_object({}) { |(k, v), h| h[k.to_s] = v.nil? ? nil : v.to_s }
+      end
+
+      query = URI.parse(url_or_params.to_s).query
+      query ? URI.decode_www_form(query).to_h : {}
+    end
+
+    def profile_phone(profile)
+      return nil unless profile.is_a?(Hash)
+
+      profile.key?("phone") ? profile["phone"] : profile[:phone]
+    end
+
+    def invalid_phone_error
+      FoxLogin::Error.new(status: 0, code: "invalid_field",
+                          message: "phone: an international number such as +905321234567.",
+                          details: { "field" => "phone" })
     end
 
     def email_key(email)

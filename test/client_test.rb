@@ -367,4 +367,142 @@ class ClientTest < Minitest::Test
     assert_equal false, FoxLogin.valid_username?("ec")
     assert_equal false, FoxLogin.valid_username?("a@b")
   end
+  def test_two_factor_required_by_the_application_setup_and_enable_with_the_mfa_token_finish_the_sign_in
+    transport = Support::MockTransport.new(
+      "/v1/client/sign_in" => { body: { "status" => "mfa_setup_required", "mfa_token" => "mfa_s1" } },
+      "/v1/client/mfa/totp/setup" => lambda { |call|
+        { status: call.json_body["mfa_token"] == "mfa_s1" ? 200 : 401,
+          body: { "secret" => "ABC", "otpauth_url" => "otpauth://totp/x" } }
+      },
+      "/v1/client/mfa/totp/enable" => lambda { |call|
+        ok = call.json_body["mfa_token"] == "mfa_s1" && call.json_body["code"] == "123456"
+        { body: ok ? { "recovery_codes" => [], "user" => Support::USER, **Support.token_pair(9) } : {} }
+      },
+      "/v1/client/mfa/totp/disable" => { status: 204 }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport,
+                               region_hosts: { "EU" => "https://eu.auth.foxlogin.app" })
+    result = fox.sign_in(email: "a@b.com", password: "pw")
+    assert_equal({ "status" => "mfa_setup_required", "mfa_token" => "mfa_s1" }, result)
+    assert_equal :signed_out, fox.state[:status]
+
+    assert_equal({ "secret" => "ABC", "otpauth_url" => "otpauth://totp/x" }, fox.setup_totp(mfa_token: "mfa_s1"))
+    done = fox.enable_totp(code: "123456", mfa_token: "mfa_s1")
+    assert_equal [], done["recovery_codes"]
+    assert_equal Support::USER["id"], done["user"]["id"]
+    assert_equal "at9", fox.get_token
+
+    # Signed in: the same calls use the access token.
+    assert_nil fox.disable_totp(code: "654321")
+    disable = transport.calls.last
+    assert_equal "/v1/client/mfa/totp/disable", disable.path
+    assert_equal "Bearer at9", disable.headers["authorization"]
+    assert_equal({ "code" => "654321" }, disable.json_body)
+  end
+
+  def test_two_factor_calls_need_a_signed_in_user_without_an_mfa_token
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: Support::MockTransport.new)
+    err = assert_raises(FoxLogin::Error) { fox.setup_totp }
+    assert_equal "signed_out", err.code
+  end
+
+  def test_google_profile_required_carries_the_fields_and_complete_google_sign_up_sends_them
+    transport = Support::MockTransport.new(
+      "/v1/client/oauth/complete" => lambda { |call|
+        profile = call.json_body["profile"] || {}
+        if profile["username"] == "ada"
+          { body: { "user" => Support::USER.merge("profile" => { "username" => "ada" }), **Support.token_pair(5) } }
+        else
+          { body: {} }
+        end
+      }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
+    r = fox.handle_redirect("https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE")
+    assert_equal({ "status" => "profile_required", "ticket" => "fxc_2", "fields" => %w[username phone], "country" => "DE" }, r)
+
+    err = assert_raises(FoxLogin::Error) do
+      fox.complete_google_sign_up(ticket: "fxc_2", profile: { "username" => "ada", "phone" => "0532" })
+    end
+    assert_equal "invalid_field", err.code
+    assert_empty transport.calls
+
+    s = fox.complete_google_sign_up(ticket: "fxc_2", profile: { "username" => "ada", "phone" => "+905321112233" })
+    assert_equal "ada", s["user"]["profile"]["username"]
+    complete = transport.calls.select { |c| c.path == "/v1/client/oauth/complete" }.last
+    refute complete.json_body.key?("country"), "country is optional"
+
+    # A params Hash works too; no country -> nil.
+    r = fox.handle_redirect({ "fox_status" => "profile_required", "fox_ticket" => "fxc_3", "fox_fields" => "username" })
+    assert_equal({ "status" => "profile_required", "ticket" => "fxc_3", "fields" => ["username"], "country" => nil }, r)
+  end
+
+  def test_handle_redirect_country_required_errors_state_and_code_exchange
+    transport = Support::MockTransport.new(
+      "/v1/client/oauth/token" => { body: { "user" => Support::USER.merge("region" => "TR"), **Support.token_pair(4) } }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport,
+                               region_hosts: { "TR" => "http://localhost:8082" })
+    assert_nil fox.handle_redirect("https://a.example/cb?x=1")
+    assert_equal({ "status" => "country_required", "ticket" => "fxc_1" },
+                 fox.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1"))
+    err = assert_raises(FoxLogin::Error) { fox.handle_redirect("https://a.example/cb?fox_error=access_denied") }
+    assert_equal "access_denied", err.code
+    assert_equal false, err.retryable
+    err = assert_raises(FoxLogin::Error) do
+      fox.handle_redirect("https://a.example/cb?fox_code=fx1&state=other", state: "mine")
+    end
+    assert_equal "invalid_state", err.code
+    assert_empty transport.calls
+
+    r = fox.handle_redirect("https://a.example/cb?fox_code=fx1&fox_region=TR&state=mine", state: "mine")
+    assert_equal "signed_in", r["status"]
+    assert_equal "http://localhost:8082/v1/client/oauth/token", transport.calls[0].url
+    assert_equal({ "code" => "fx1" }, transport.calls[0].json_body)
+  end
+
+  def test_check_ip_reads_the_ip_country_decision
+    transport = Support::MockTransport.new(
+      "/v1/client/ip" => { body: { "country" => "US", "sign_up_allowed" => false, "sign_in_allowed" => true, "ip_check" => true } }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
+    assert_equal({ "country" => "US", "sign_up_allowed" => false, "sign_in_allowed" => true, "ip_check" => true },
+                 fox.check_ip)
+    assert_equal "GET", transport.calls[0].method
+    assert_equal "https://eu.auth.foxlogin.app/v1/client/ip", transport.calls[0].url
+    assert_equal "pk_live_eu_x", transport.calls[0].headers["x-fox-publishable-key"]
+  end
+
+  def test_sms_sign_in_locates_by_phone_sends_and_verifies
+    transport = Support::MockTransport.new(
+      "/v1/client/locate" => lambda { |call|
+        { body: call.json_body["phone"] == "+905321234567" ? { "region" => "TR", "host" => "https://tr.auth.foxlogin.app" } : {} }
+      },
+      "/v1/client/sign_in/sms" => { status: 202, body: { "status" => "code_sent" } },
+      "/v1/client/sign_in/sms/verify" => lambda { |call|
+        if call.json_body["code"] == "123456"
+          { body: { "user" => Support::USER.merge("region" => "TR"), **Support.token_pair(3) } }
+        else
+          { body: {} }
+        end
+      }
+    )
+    fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
+    err = assert_raises(FoxLogin::Error) { fox.send_sms_code(phone: "0532") }
+    assert_equal "invalid_field", err.code
+    assert_equal "phone", err.details["field"]
+    assert_empty transport.calls
+
+    assert_equal({ "status" => "code_sent" }, fox.send_sms_code(phone: "+90 532 123 45 67"))
+    send = transport.calls.find { |c| c.path == "/v1/client/sign_in/sms" }
+    assert send.url.start_with?("https://tr.auth.foxlogin.app")
+    assert_equal({ "phone" => "+905321234567" }, send.json_body)
+
+    r = fox.sign_in_with_sms(phone: "+905321234567", code: "123456")
+    assert_equal "signed_in", r["status"]
+    assert_equal "at3", fox.get_token
+    verify = transport.calls.find { |c| c.path == "/v1/client/sign_in/sms/verify" }
+    assert verify.url.start_with?("https://tr.auth.foxlogin.app")
+    assert_equal 1, transport.calls.count { |c| c.path == "/v1/client/locate" }, "the located host is cached"
+  end
 end
