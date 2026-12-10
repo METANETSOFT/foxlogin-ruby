@@ -14,8 +14,9 @@ module FoxLogin
   #
   #   org = FoxLogin::Admin.new(api_key: ENV.fetch("FOXLOGIN_API_KEY")) # fk_live_...
   #   app = org.applications.create(name: "Anka Market", region: "TR")
+  #   app["token_alg"] # "EdDSA" or "ML-DSA-44": pass it to FoxLogin.verify_token(algorithm:)
   class Admin
-    attr_reader :applications, :users
+    attr_reader :applications, :users, :invitations, :providers
 
     # @raise [FoxLogin::Error] code +invalid_api_key+ when the key starts with neither +sk_+ nor +fk_+
     def initialize(api_key: nil, secret_key: nil, base_url: nil, transport: nil)
@@ -33,6 +34,13 @@ module FoxLogin
       @transport = transport || NetHttpTransport.new
       @applications = Applications.new(self)
       @users = Users.new(self)
+      @invitations = Invitations.new(self)
+      @providers = Providers.new(self)
+    end
+
+    # @api private
+    def self.app_path(app_id, rest = "")
+      "/applications/#{URI.encode_www_form_component(app_id)}#{rest}"
     end
 
     # @api private
@@ -99,6 +107,128 @@ module FoxLogin
           "GET",
           "/applications/#{URI.encode_www_form_component(app_id)}/users/#{URI.encode_www_form_component(user_id)}"
         )
+      end
+
+      # Several users at once (up to 100 ids, across regions). Returns
+      # {"data" => [users], "not_found" => [ids no region has],
+      # "regions_unavailable" => [regions that could not be asked],
+      # "partial" => true when one was missing}.
+      def batch(app_id, ids)
+        @admin.call("POST", Admin.app_path(app_id, "/users/batch"), { ids: Array(ids) })
+      end
+
+      # A user's passkeys: {"data" => [{"id", "name", "backed_up", "created_at", "last_used_at"}]}.
+      def passkeys(app_id, user_id)
+        @admin.call("GET", Admin.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys"))
+      end
+
+      # Removes one of a user's passkeys.
+      def delete_passkey(app_id, user_id, passkey_id)
+        @admin.call(
+          "DELETE",
+          Admin.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys/" \
+                                 "#{URI.encode_www_form_component(passkey_id)}")
+        )
+        nil
+      end
+    end
+
+    # Invitations: Fox Login emails a link (+fit_...+ token) to your page,
+    # where Client#accept_invitation creates the account.
+    class Invitations
+      def initialize(admin)
+        @admin = admin
+      end
+
+      # Invites one person. +409 invitation_exists+ or +email_exists+ when the
+      # address is already invited or has an account.
+      def create(app_id, email:, country:, name: nil, profile: nil, labels: nil, redirect_url: nil,
+                 expires_in_days: nil, inviter_name: nil)
+        body = { email: email, country: country }
+        body[:name] = name if name
+        body[:profile] = profile if profile
+        body.merge!(options(labels, redirect_url, expires_in_days, inviter_name))
+        @admin.call("POST", Admin.app_path(app_id, "/invitations"), body)
+      end
+
+      # Invites many people with the same country and options. Returns
+      # {"data" => [{"email", "status", "invitation", "error"}], "created", "failed"}.
+      def bulk(app_id, emails:, country:, labels: nil, redirect_url: nil, expires_in_days: nil, inviter_name: nil)
+        body = { emails: Array(emails), country: country }.merge(options(labels, redirect_url, expires_in_days, inviter_name))
+        @admin.call("POST", Admin.app_path(app_id, "/invitations/bulk"), body)
+      end
+
+      # Invitations, newest first, filtered by +status+ ("pending", "accepted",
+      # "revoked", "expired") and +email+. Returns {"data", "next_cursor",
+      # "partial", "regions_unavailable", "counts"}; pass "next_cursor" as
+      # +cursor+ for the next page.
+      def list(app_id, status: nil, email: nil, limit: nil, cursor: nil)
+        query = { "status" => status, "email" => email, "limit" => limit, "cursor" => cursor }
+                .reject { |_, v| v.nil? || v.to_s.empty? }
+                .transform_values(&:to_s)
+        path = Admin.app_path(app_id, "/invitations")
+        path += "?#{URI.encode_www_form(query)}" unless query.empty?
+        @admin.call("GET", path)
+      end
+
+      def get(app_id, invitation_id)
+        @admin.call("GET", Admin.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}"))
+      end
+
+      # Revokes a pending invitation: its link stops working.
+      def revoke(app_id, invitation_id)
+        @admin.call("POST", Admin.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}/revoke"))
+      end
+
+      # Emails a pending invitation again.
+      def resend(app_id, invitation_id)
+        @admin.call("POST", Admin.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}/resend"))
+      end
+
+      private
+
+      def options(labels, redirect_url, expires_in_days, inviter_name)
+        out = {}
+        out[:labels] = labels if labels
+        out[:redirect_url] = redirect_url if redirect_url
+        out[:expires_in_days] = expires_in_days if expires_in_days
+        out[:inviter_name] = inviter_name if inviter_name
+        out
+      end
+    end
+
+    # Social sign-in providers of an application ("google", "microsoft",
+    # "github", "apple"). Secrets are never returned: "secret_set" says
+    # whether one is stored.
+    class Providers
+      CREDENTIAL_KEYS = %w[client_id client_secret services_id team_id key_id private_key].freeze
+
+      def initialize(admin)
+        @admin = admin
+      end
+
+      # {"data" => [providers]}.
+      def list(app_id)
+        @admin.call("GET", Admin.app_path(app_id, "/providers"))
+      end
+
+      def get(app_id, provider)
+        @admin.call("GET", Admin.app_path(app_id, "/providers/#{URI.encode_www_form_component(provider)}"))
+      end
+
+      # Turns a provider on or off and sets its +mode+ ("platform": Fox Login's
+      # own app, Google only; "custom": the application's own client) and
+      # +credentials+ (+client_id+, +client_secret+; for Apple +services_id+,
+      # +team_id+, +key_id+, +private_key+). Only what you pass is sent. Read
+      # secrets from the environment, e.g. <tt>ENV.fetch("GITHUB_CLIENT_SECRET")</tt>.
+      def update(app_id, provider, enabled: nil, mode: nil, credentials: nil)
+        body = {}
+        body[:enabled] = enabled unless enabled.nil?
+        body[:mode] = mode if mode
+        if credentials
+          body[:credentials] = credentials.transform_keys(&:to_s).slice(*CREDENTIAL_KEYS).transform_values(&:to_s)
+        end
+        @admin.call("PUT", Admin.app_path(app_id, "/providers/#{URI.encode_www_form_component(provider)}"), body)
       end
     end
   end

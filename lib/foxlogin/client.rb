@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require "digest"
+require "openssl"
 require "json"
+require "securerandom"
 require "time"
 require "uri"
 
@@ -20,7 +23,13 @@ module FoxLogin
   # profile) to the user's region.
   class Client
     # +host+ is the user's region host: refresh, sign-out and profile calls go there.
-    Stored = Struct.new(:user, :refresh_token, :access_token, :expires_at, :host)
+    # +session_id+ is nil for sessions stored before 0.10.0.
+    Stored = Struct.new(:user, :refresh_token, :access_token, :expires_at, :host, :session_id)
+
+    # The social sign-in providers #oauth_sign_in_url accepts.
+    SOCIAL_PROVIDERS = %w[google microsoft github apple].freeze
+    # The pages Fox Login hosts (#hosted_sign_in_url).
+    HOSTED_PAGES = %w[sign-in sign-up reset-password].freeze
 
     # Unset marker for optional keyword arguments where +nil+ means "remove".
     UNSET = Object.new.freeze
@@ -163,12 +172,15 @@ module FoxLogin
       complete_sign_in("/v1/client/sign_in", { email: email, password: password }, host_for_email(email))
     end
 
-    # Second step when a sign-in-shaped call returned mfa_required: a TOTP
-    # or recovery code. Sent to the region that issued +mfa_token+. Stores
-    # the session.
-    def verify_mfa(mfa_token:, code:)
+    # Second step when a sign-in-shaped call returned mfa_required: a TOTP,
+    # recovery or SMS code. +factor+ names it ("totp", "recovery", or "sms"
+    # after #send_mfa_sms_code); left out, the server decides. Sent to the
+    # region that issued +mfa_token+. Stores the session.
+    def verify_mfa(mfa_token:, code:, factor: nil)
       host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
-      session = post("/v1/client/sign_in/mfa", { mfa_token: mfa_token, code: code }, host)
+      body = { mfa_token: mfa_token, code: code }
+      body[:factor] = factor if factor && !factor.to_s.empty?
+      session = post("/v1/client/sign_in/mfa", body, host)
       @mutex.synchronize { @mfa_hosts.delete(mfa_token) }
       save(session["user"], session, host)
       session["user"]
@@ -184,9 +196,16 @@ module FoxLogin
       complete_sign_in("/v1/client/sign_in/email_code/verify", { email: email, code: code }, host_for_email(email))
     end
 
-    # Emails a password reset code. Always resolves to {"status" => "code_sent"}.
-    def start_password_reset(email:)
-      post("/v1/client/password_reset", { email: email }, host_for_email(email))
+    # Emails a password reset. When the application resets by link
+    # (<tt>get_app_config["password_reset"]["method"] == "link"</tt>), the
+    # email links to +redirect_url+ (one of the application's redirect URLs)
+    # with a +prt_...+ token: read it there and call
+    # #confirm_password_reset_link. Resolves to {"status" => "code_sent"} (or
+    # "link_sent").
+    def start_password_reset(email:, redirect_url: nil)
+      body = { email: email }
+      body[:redirect_url] = redirect_url if redirect_url && !redirect_url.empty?
+      status_of(post("/v1/client/password_reset", body, host_for_email(email)), "code_sent")
     end
 
     # Sets the new password with the emailed code, ends all other sessions
@@ -202,10 +221,24 @@ module FoxLogin
     # when set up in the dashboard), so the URL is the same in both modes.
     # Keep +state+ in the user's session and compare it on return.
     def google_sign_in_url(redirect_uri:, state: nil, country: nil)
+      oauth_sign_in_url(provider: "google", redirect_uri: redirect_uri, state: state, country: country)
+    end
+
+    # The URL that starts sign-in with +provider+ ("google", "microsoft",
+    # "github" or "apple"); redirect the browser to it. The return is handled
+    # by #handle_redirect the same way for every provider. Any other provider
+    # raises +invalid_provider+ (status 0, <tt>details["field"] == "provider"</tt>).
+    def oauth_sign_in_url(provider:, redirect_uri:, state: nil, country: nil)
+      provider = provider.to_s
+      unless SOCIAL_PROVIDERS.include?(provider)
+        raise FoxLogin::Error.new(status: 0, code: "invalid_provider",
+                                  message: "Provider must be one of: google, microsoft, github, apple.",
+                                  details: { "field" => "provider" })
+      end
       query = { "publishable_key" => @key, "redirect_uri" => redirect_uri }
       query["state"] = state if state && !state.empty?
       query["country"] = country if country && !country.empty?
-      "#{@base_url}/v1/oauth/google/start?#{URI.encode_www_form(query)}"
+      "#{@base_url}/v1/oauth/#{provider}/start?#{URI.encode_www_form(query)}"
     end
 
     # On the redirect URI: exchanges the +fox_code+ query parameter for a
@@ -220,10 +253,12 @@ module FoxLogin
       complete_sign_in("/v1/client/oauth/token", { code: code }, host)
     end
 
-    # On the redirect URI: reads the Fox Login query parameters (pass the
-    # full URL, or the query parameters as a Hash such as Rails' +params+)
-    # and finishes what they ask for. Returns +nil+ when they are not a Fox
-    # Login return; otherwise
+    # On the redirect URI, for every provider and for magic links: reads the
+    # Fox Login query parameters (pass the full URL, or the query parameters
+    # as a Hash such as Rails' +params+) and finishes what they ask for.
+    # Returns +nil+ when they are not a Fox Login return; a magic link
+    # (+fox_magic+) signs in without a state check (it may be opened in
+    # another browser than the one that asked for it); otherwise
     # - signs in (+fox_code+, exchanged at +fox_region+): "signed_in",
     #   "mfa_required" or "mfa_setup_required" like #sign_in;
     # - {"status" => "country_required", "ticket" => ...}: ask the user's
@@ -232,12 +267,16 @@ module FoxLogin
     #   "country" => "DE" or nil}: the application requires fields Google
     #   does not give; ask for them (and the country when nil), then call
     #   #complete_google_sign_up.
-    # +fox_error+ raises FoxLogin::Error with that code. Pass the +state+ you
-    # kept in the user's session as +state:+; a different one raises
-    # +invalid_state+.
+    # +fox_error+ raises FoxLogin::Error with that code ("The sign-in did not
+    # finish (...)."; not retryable for +access_denied+ and
+    # +email_not_verified+). Pass the +state+ you kept in the user's session
+    # as +state:+; a different one raises +invalid_state+.
     def handle_redirect(url_or_params, state: nil)
       q = redirect_params(url_or_params)
-      return nil unless q.key?("fox_code") || q.key?("fox_status") || q.key?("fox_error")
+      return nil unless q.key?("fox_code") || q.key?("fox_status") || q.key?("fox_error") || q.key?("fox_magic")
+
+      magic = q["fox_magic"]
+      return sign_in_with_magic_link(token: magic, region: q["fox_region"]) if magic && !magic.empty?
 
       if state && !state.to_s.empty? && q["state"] != state.to_s
         raise FoxLogin::Error.new(status: 400, code: "invalid_state",
@@ -245,8 +284,8 @@ module FoxLogin
       end
       err = q["fox_error"]
       if err && !err.empty?
-        raise FoxLogin::Error.new(status: 400, code: err, message: "Google sign-in did not finish (#{err}).",
-                                  retryable: err != "access_denied")
+        raise FoxLogin::Error.new(status: 400, code: err, message: "The sign-in did not finish (#{err}).",
+                                  retryable: !%w[access_denied email_not_verified].include?(err))
       end
       case q["fox_status"]
       when "country_required"
@@ -445,7 +484,382 @@ module FoxLogin
       end
     end
 
+    # ---- Sign-up in steps (SDK contract 0.10) ----
+
+    # Sign-up in steps, step 1: emails a code to the address. Always resolves
+    # to {"status" => "verification_sent"}, also when the address already has
+    # an account. Goes to the region of +country+ (following one
+    # +wrong_region+ answer). A malformed email raises +invalid_email+
+    # (status 0, nothing sent).
+    def start_sign_up(email:, country:)
+      unless FoxLogin.valid_email?(email)
+        raise FoxLogin::Error.new(status: 0, code: "invalid_email", message: "Enter a valid email address.",
+                                  details: { "field" => "email" })
+      end
+
+      body = { email: email, country: country }
+      host = host_of(region_for_country(country))
+      begin
+        result = post("/v1/client/sign_up/start", body, host)
+      rescue FoxLogin::Error => e
+        host = wrong_region_host(e) || raise
+        result = post("/v1/client/sign_up/start", body, host)
+      end
+      @mutex.synchronize { @email_hosts[email_key(email)] = host }
+      status_of(result, "verification_sent")
+    end
+
+    # Step 2 (optional): is the emailed code right? Resolves to
+    # {"status" => "code_valid"}; the code stays usable for #complete_sign_up.
+    def check_sign_up_code(email:, code:)
+      status_of(post("/v1/client/sign_up/code", { email: email, code: code }, host_for_email(email)), "code_valid")
+    end
+
+    # Step 3: creates the account with the code and the password (plus +name+
+    # and the application's user fields in +profile+) and signs in, like
+    # #sign_in. A malformed profile phone raises +invalid_field+ (status 0).
+    def complete_sign_up(email:, code:, password:, name: nil, profile: nil)
+      check_profile_phone(profile)
+      body = { email: email, code: code, password: password }
+      body[:name] = name if name
+      body[:profile] = profile if profile
+      complete_sign_in("/v1/client/sign_up/complete", body, host_for_email(email))
+    end
+
+    # ---- Password reset by link ----
+
+    # Whether the token of a password reset link (+prt_...+) is still usable:
+    # {"status" => "valid"}. Sent to the region the token names.
+    def check_password_reset_link(token:)
+      status_of(post("/v1/client/password_reset/link/check", { token: token }, host_of_token(token, "prt")), "valid")
+    end
+
+    # Sets the new password with the token of a reset link, ends all other
+    # sessions and signs in (like #sign_in).
+    def confirm_password_reset_link(token:, password:)
+      complete_sign_in("/v1/client/password_reset/link/confirm", { token: token, password: password },
+                       host_of_token(token, "prt"))
+    end
+
+    # ---- Step-up ----
+
+    # The signed-in user confirms it is them with their +password+ or a
+    # second-factor +code+ (TOTP, recovery or SMS; exactly one). The stored
+    # access token is replaced with a fresh one whose +auth_time+ (and
+    # +mfa_time+ for a code) is now; the refresh token stays. Call it when your
+    # backend answers +step_up_required+ (FoxLogin.require_fresh_auth), then
+    # send the request again. Returns {"auth_time", "amr", "mfa"}. Both or
+    # neither raises +invalid_field+ (status 0, nothing sent).
+    def step_up(password: nil, code: nil)
+      has_password = password.is_a?(String) && !password.empty?
+      has_code = code.is_a?(String) && !code.empty?
+      if has_password == has_code
+        raise FoxLogin::Error.new(status: 0, code: "invalid_field", message: "Give the password or a code, not both.",
+                                  details: { "field" => has_password ? "code" : "password" })
+      end
+
+      r = authed("POST", "/v1/client/step_up", has_password ? { password: password } : { code: code }) || {}
+      if r["access_token"].is_a?(String) && !r["access_token"].empty?
+        session = @mutex.synchronize do
+          next nil unless @session
+
+          @session = Stored.new(@session.user, @session.refresh_token, r["access_token"],
+                                Time.now.to_f + r["expires_in"].to_i, @session.host,
+                                r["session_id"].is_a?(String) && !r["session_id"].empty? ? r["session_id"] : @session.session_id)
+        end
+        @storage.set(@storage_key, dump_session(session)) if session
+      end
+      { "auth_time" => r["auth_time"], "amr" => Array(r["amr"]).grep(String), "mfa" => r["mfa"] == true }
+    end
+
+    # ---- Invitations ----
+
+    # What an invitation link (+fit_...+ token) invites to: "application"
+    # ({"id", "name"}), "email" (already verified), "country", "name",
+    # "profile", "inviter_name", "labels", "redirect_url", "expires_at",
+    # "password" ({"allowed", "required"}) and "user_fields". Sent to the
+    # region the token names (following one +wrong_region+ answer).
+    def lookup_invitation(token:)
+      begin
+        post("/v1/client/invitations/lookup", { token: token }, host_of_token(token, "fit"))
+      rescue FoxLogin::Error => e
+        post("/v1/client/invitations/lookup", { token: token }, wrong_region_host(e) || raise)
+      end
+    end
+
+    # Accepts an invitation: creates the account (the email is already
+    # verified) and signs in, like #sign_in. +password+ when the invitation
+    # asks for one. A malformed profile phone raises +invalid_field+.
+    def accept_invitation(token:, password: nil, name: nil, profile: nil)
+      check_profile_phone(profile)
+      body = { token: token }
+      body[:password] = password if password
+      body[:name] = name if name
+      body[:profile] = profile if profile
+      begin
+        complete_sign_in("/v1/client/invitations/accept", body, host_of_token(token, "fit"))
+      rescue FoxLogin::Error => e
+        complete_sign_in("/v1/client/invitations/accept", body, wrong_region_host(e) || raise)
+      end
+    end
+
+    # ---- Magic links ----
+
+    # Emails a sign-in link. +redirect_uri+ is your page the link returns to
+    # (one of the application's redirect URLs), with +fox_magic+ and
+    # +fox_region+ in the query: #handle_redirect signs in there. Always
+    # resolves to {"status" => "link_sent"}.
+    def send_magic_link(email:, redirect_uri:)
+      status_of(post("/v1/client/sign_in/magic_link", { email: email, redirect_uri: redirect_uri }, host_for_email(email)),
+                "link_sent")
+    end
+
+    # Signs in with the token of a magic link (+fox_magic+) at the region it
+    # names (+fox_region+; left out, the entry host). No state check.
+    def sign_in_with_magic_link(token:, region: nil)
+      host = region && !region.to_s.strip.empty? ? host_of(region) : @base_url
+      complete_sign_in("/v1/client/sign_in/magic_link/verify", { token: token }, host)
+    end
+
+    # ---- SMS two-factor ----
+
+    # Texts the code during a sign-in that returned +mfa_required+ with "sms"
+    # in its "factors". Then call <tt>verify_mfa(mfa_token:, code:, factor: "sms")</tt>.
+    def send_mfa_sms_code(mfa_token:)
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      status_of(post("/v1/client/sign_in/mfa/sms", { mfa_token: mfa_token }, host), "code_sent")
+    end
+
+    # Starts SMS two-factor setup: texts a code to +phone+. For the signed-in
+    # user, or with the +mfa_token+ of +mfa_setup_required+. A malformed number
+    # raises +invalid_field+ (status 0, nothing sent).
+    def setup_sms_mfa(phone:, mfa_token: nil)
+      normalized = FoxLogin.normalize_phone(phone)
+      raise invalid_phone_error unless normalized
+
+      status_of(mfa_call("/v1/client/mfa/sms/setup", { phone: normalized }, mfa_token), "code_sent")
+    end
+
+    # Turns SMS two-factor on with the texted code. Returns {"phone", "user"};
+    # with +mfa_token+ the waiting sign-in finishes too (the session is
+    # stored) and "user" is the signed-in user.
+    def enable_sms_mfa(code:, mfa_token: nil)
+      r = mfa_call("/v1/client/mfa/sms/enable", { code: code }, mfa_token) || {}
+      user = nil
+      if mfa_token && r["user"] && r["access_token"]
+        host = @mutex.synchronize { @mfa_hosts.delete(mfa_token) } || @base_url
+        save(r["user"], r, host)
+        user = r["user"]
+      end
+      { "phone" => r["phone"], "user" => user }
+    end
+
+    # Texts a code to the signed-in user's two-factor phone (for
+    # #remove_sms_mfa or #step_up).
+    def send_sms_mfa_code
+      status_of(mfa_call("/v1/client/mfa/sms/send", {}), "code_sent")
+    end
+
+    # Turns SMS two-factor off for the signed-in user; needs a current code.
+    def remove_sms_mfa(code:)
+      mfa_call("/v1/client/mfa/sms/remove", { code: code })
+      nil
+    end
+
+    # ---- Passkeys ----
+    #
+    # Ruby runs on the server: the browser runs the WebAuthn prompt with
+    # "options" (<tt>navigator.credentials.create({ publicKey: options })</tt>
+    # or <tt>.get(...)</tt>) and posts the credential's JSON
+    # (<tt>credential.toJSON()</tt>) back; pass it as a Hash or a JSON String.
+
+    # Step 1 of the signed-in user adding a passkey: {"passkey_token",
+    # "options", "expires_in"}.
+    def start_passkey_registration
+      authed("POST", "/v1/client/passkeys/register/start")
+    end
+
+    # Step 2: the authenticator's answer. Without +name+ the server names the
+    # passkey. Returns the passkey ({"id", "name", "backed_up", "created_at",
+    # "last_used_at"}).
+    def finish_passkey_registration(passkey_token:, credential:, name: nil)
+      body = { passkey_token: passkey_token, credential: credential_hash(credential) }
+      body[:name] = name if name && !name.empty?
+      authed("POST", "/v1/client/passkeys/register/finish", body)
+    end
+
+    # The signed-in user's passkeys (an Array).
+    def list_passkeys
+      r = authed("GET", "/v1/client/passkeys")
+      r.is_a?(Hash) && r["data"].is_a?(Array) ? r["data"] : []
+    end
+
+    # Renames one of the signed-in user's passkeys; returns it.
+    def rename_passkey(id:, name:)
+      authed("PATCH", "/v1/client/passkeys/#{URI.encode_www_form_component(id)}", { name: name })
+    end
+
+    # Removes one of the signed-in user's passkeys.
+    def delete_passkey(id:)
+      authed("DELETE", "/v1/client/passkeys/#{URI.encode_www_form_component(id)}")
+      nil
+    end
+
+    # Starts a sign-in with a passkey, with no email typed: {"passkey_token",
+    # "options", "expires_in"}.
+    def start_passkey_sign_in
+      Http.request(@transport, "POST", "#{@base_url}/v1/client/sign_in/passkey",
+                   headers: { "x-fox-publishable-key" => @key })
+    end
+
+    # Sends the authenticator's answer and signs the user in, like #sign_in.
+    def finish_passkey_sign_in(passkey_token:, credential:)
+      complete_sign_in("/v1/client/sign_in/passkey/verify",
+                       { passkey_token: passkey_token, credential: credential_hash(credential) }, @base_url)
+    end
+
+    # The request options for the user's passkey during a sign-in that
+    # returned +mfa_required+ with "passkey" in its "factors".
+    def start_passkey_mfa(mfa_token:)
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      post("/v1/client/sign_in/mfa/passkey", { mfa_token: mfa_token }, host)
+    end
+
+    # Uses the passkey as the second factor: finishes the sign-in, stores the
+    # session and returns the user.
+    def finish_passkey_mfa(mfa_token:, passkey_token:, credential:)
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      body = { mfa_token: mfa_token, passkey_token: passkey_token, credential: credential_hash(credential) }
+      session = post("/v1/client/sign_in/mfa/passkey/verify", body, host)
+      @mutex.synchronize { @mfa_hosts.delete(mfa_token) }
+      save(session["user"], session, host)
+      session["user"]
+    end
+
+    # ---- Hosted pages ----
+
+    # A random PKCE code verifier (43 characters) and its S256 challenge:
+    # {"verifier", "challenge"}. Keep the verifier (in the user's session)
+    # until the return.
+    def self.create_pkce
+      verifier = SecureRandom.urlsafe_base64(32, false)
+      challenge = [Digest::SHA256.digest(verifier)].pack("m0").tr("+/", "-_").delete("=")
+      { "verifier" => verifier, "challenge" => challenge }
+    end
+
+    # The URL of a page Fox Login hosts for the application; redirect the
+    # browser to it. +page+ is "sign-in" (default), "sign-up" or
+    # "reset-password"; +locale+ "en", "tr" or "de". Keep +state+ (required)
+    # and the PKCE verifier; the page returns to +redirect_uri+ with "code",
+    # "state" and "fox_region" for #handle_hosted_redirect.
+    def hosted_sign_in_url(redirect_uri:, state:, code_challenge:, page: "sign-in", locale: nil)
+      page = page.to_s.empty? ? "sign-in" : page.to_s
+      unless HOSTED_PAGES.include?(page)
+        raise FoxLogin::Error.new(status: 0, code: "invalid_field",
+                                  message: "page must be sign-in, sign-up or reset-password.",
+                                  details: { "field" => "page" })
+      end
+      if state.to_s.empty?
+        raise FoxLogin::Error.new(status: 0, code: "invalid_state",
+                                  message: "state is required: keep it and compare it on return.")
+      end
+
+      query = { "publishable_key" => @key, "redirect_uri" => redirect_uri, "state" => state,
+                "code_challenge" => code_challenge, "code_challenge_method" => "S256" }
+      query["locale"] = locale if locale && !locale.empty?
+      "#{@base_url}/hosted/#{page}?#{URI.encode_www_form(query)}"
+    end
+
+    # Exchanges the code a hosted page returned for a session at the region in
+    # "fox_region" (+region+; left out, the entry host), like #sign_in. A
+    # refused code is +invalid_grant+ (400) with <tt>details["reason"]</tt>.
+    def exchange_hosted_code(code:, code_verifier:, redirect_uri:, region: nil)
+      host = region && !region.to_s.strip.empty? ? host_of(region) : @base_url
+      complete_sign_in("/v1/client/hosted/token",
+                       { code: code, code_verifier: code_verifier, redirect_uri: redirect_uri }, host)
+    end
+
+    # On the page a hosted page returns to: pass its URL or query params and
+    # what you kept. Returns +nil+ without a "code"; raises +invalid_state+
+    # (400) unless the returned "state" equals +state+ (compared in constant
+    # time, before anything is sent); otherwise exchanges the code at
+    # "fox_region" and signs in.
+    def handle_hosted_redirect(url_or_params, state:, code_verifier:, redirect_uri:)
+      q = redirect_params(url_or_params)
+      code = q["code"]
+      return nil if code.nil? || code.empty?
+
+      returned = q["state"]
+      kept = state.to_s
+      unless !kept.empty? && returned.is_a?(String) && returned.bytesize == kept.bytesize &&
+             OpenSSL.fixed_length_secure_compare(returned, kept)
+        raise FoxLogin::Error.new(status: 400, code: "invalid_state",
+                                  message: "The sign-in did not start in this browser. Start again.")
+      end
+
+      exchange_hosted_code(code: code, code_verifier: code_verifier, redirect_uri: redirect_uri, region: q["fox_region"])
+    end
+
+    # The URL of the hosted sign-out page for the current session, at the
+    # user's region; nil when nobody is signed in or the stored session has
+    # no id (stored before 0.10.0).
+    def hosted_sign_out_url(redirect_uri:, state: nil, locale: nil)
+      session = @mutex.synchronize { @session }
+      return nil unless session && session.session_id.is_a?(String) && !session.session_id.empty?
+
+      query = { "publishable_key" => @key, "redirect_uri" => redirect_uri, "session_id" => session.session_id }
+      query["state"] = state if state && !state.empty?
+      query["locale"] = locale if locale && !locale.empty?
+      "#{session_host}/hosted/sign-out?#{URI.encode_www_form(query)}"
+    end
+
     private
+
+    # {"status" => the server's status, or +default+}.
+    def status_of(result, default)
+      { "status" => result.is_a?(Hash) && result["status"].is_a?(String) ? result["status"] : default }
+    end
+
+    # The host of the region a token names (+prt_tr_...+, +fit_eu_...+), or the entry host.
+    def host_of_token(token, prefix)
+      match = /\A(prt|fit)_([a-z]{2})_/.match(token.to_s)
+      match && match[1] == prefix ? host_of(match[2]) : @base_url
+    end
+
+    # The host to retry at for a 409 +wrong_region+ answer, or nil.
+    def wrong_region_host(error)
+      host = error.details["host"]
+      return nil unless error.code == "wrong_region" && host.is_a?(String) && !host.empty?
+
+      @host_overrides[error.details["region"].to_s.upcase] || host.sub(%r{/\z}, "")
+    end
+
+    def check_profile_phone(profile)
+      phone = profile_phone(profile)
+      raise invalid_phone_error if phone.is_a?(String) && !phone.strip.empty? && FoxLogin.normalize_phone(phone).nil?
+    end
+
+    # A call for the signed-in user, at their region. Raises +signed_out+ (401) without a session.
+    def authed(method, path, body = Http::NO_BODY)
+      token = get_token
+      raise signed_out_error unless token
+
+      Http.request(@transport, method, "#{session_host}#{path}",
+                   headers: { "x-fox-publishable-key" => @key, "authorization" => "Bearer #{token}" },
+                   json_body: body)
+    end
+
+    # The authenticator's answer as a Hash (from a Hash or a JSON String).
+    def credential_hash(credential)
+      credential = JSON.parse(credential) if credential.is_a?(String)
+      return credential if credential.is_a?(Hash) && !credential.empty?
+
+      raise JSON::ParserError
+    rescue JSON::ParserError
+      raise FoxLogin::Error.new(status: 0, code: "invalid_field",
+                                message: "credential: the authenticator's answer must be a JSON object.",
+                                details: { "field" => "credential" })
+    end
 
     # Posts a sign-in-shaped request and returns either
     # {"status" => "signed_in", "user" => user} (and stores the session) or
@@ -455,7 +869,9 @@ module FoxLogin
       result = post(path, body, host)
       if %w[mfa_required mfa_setup_required].include?(result["status"])
         @mutex.synchronize { @mfa_hosts[result["mfa_token"]] = host }
-        return { "status" => result["status"], "mfa_token" => result["mfa_token"] }
+        out = { "status" => result["status"], "mfa_token" => result["mfa_token"] }
+        out["factors"] = result["factors"].grep(String) if result["factors"].is_a?(Array)
+        return out
       end
 
       # The session belongs to the user's region (a Google sign-up may be created elsewhere).
@@ -590,7 +1006,8 @@ module FoxLogin
       session = @mutex.synchronize do
         next nil unless @session
 
-        @session = Stored.new(user, @session.refresh_token, @session.access_token, @session.expires_at, @session.host)
+        @session = Stored.new(user, @session.refresh_token, @session.access_token, @session.expires_at, @session.host,
+                              @session.session_id)
       end
       return unless session
 
@@ -632,7 +1049,8 @@ module FoxLogin
           token_pair["refresh_token"],
           token_pair["access_token"],
           Time.now.to_f + token_pair["expires_in"],
-          host || @session&.host
+          host || @session&.host,
+          token_pair["session_id"].is_a?(String) && !token_pair["session_id"].empty? ? token_pair["session_id"] : @session&.session_id
         )
       end
       @storage.set(@storage_key, dump_session(session))
@@ -661,13 +1079,15 @@ module FoxLogin
         "refresh_token" => session.refresh_token,
         "access_token" => session.access_token,
         "expires_at" => session.expires_at,
-        "host" => session.host
+        "host" => session.host,
+        "session_id" => session.session_id
       )
     end
 
     def load_session(raw)
       data = JSON.parse(raw)
-      Stored.new(data["user"], data["refresh_token"], data["access_token"], data["expires_at"], data["host"])
+      Stored.new(data["user"], data["refresh_token"], data["access_token"], data["expires_at"], data["host"],
+                 data["session_id"])
     end
   end
 end

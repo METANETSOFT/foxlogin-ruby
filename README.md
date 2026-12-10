@@ -9,8 +9,11 @@ gem install foxlogin
 gem "foxlogin"
 ```
 
-Ruby 3.0+. Uses `net/http` (stdlib) with an injectable transport, and the `jwt` + `jwt-eddsa` +
-`ed25519` gems for EdDSA token verification.
+Pre-release 0.10.0.beta.1 (SDK contract 0.10): `gem install foxlogin --pre`, or
+`gem "foxlogin", "0.10.0.beta.1"`.
+
+Ruby 3.0+. Uses `net/http` (stdlib) with an injectable transport, the `ed25519` gem for EdDSA
+token verification and Ruby's `openssl` for ML-DSA-44 (see below).
 
 ## Client: sign users in
 
@@ -189,6 +192,131 @@ fox.update_profile(name: "Ece", profile: { "username" => "ece" }) # only "user c
 Both need a signed-in user (`signed_out`, 401, otherwise) and update the stored user. Errors:
 `field_not_editable`, `missing_field`, `invalid_field` (400) and `field_taken` (409).
 
+### Sign-up in steps
+
+When the application signs up in steps (`fox.get_app_config["sign_up"]["mode"] == "steps"`), the
+email is confirmed before the password is chosen:
+
+```ruby
+fox.start_sign_up(email: email, country: "TR")            # always {"status" => "verification_sent"}
+fox.check_sign_up_code(email: email, code: code)          # optional: {"status" => "code_valid"}
+fox.complete_sign_up(email: email, code: code, password: password,
+                     name: "Ayşe", profile: { "username" => "ayse" }) # like sign_in
+```
+
+The address goes to the region of `country` (one `wrong_region` answer is followed).
+
+### Password reset by link
+
+When `get_app_config["password_reset"]["method"] == "link"`, the email carries a link to your
+page with a `prt_...` token instead of a code:
+
+```ruby
+fox.start_password_reset(email: email, redirect_url: "https://your.app/reset") # link_sent
+fox.check_password_reset_link(token: params["token"])                         # {"status" => "valid"}
+fox.confirm_password_reset_link(token: params["token"], password: new_password) # signs in
+```
+
+### Confirm it is you (step-up)
+
+Your backend can ask for a recent sign-in before a sensitive action (`FoxLogin.require_fresh_auth`,
+below). When it answers `step_up_required`:
+
+```ruby
+fox.step_up(password: password) # or code: totp_or_sms_code for factor "mfa"
+# => {"auth_time" => ..., "amr" => ["pwd"], "mfa" => false}; the access token is replaced, the
+#    refresh token stays. Send the request again.
+```
+
+### Invitations
+
+Your backend invites people (`admin.invitations.create`); the email links to your page with a
+`fit_...` token:
+
+```ruby
+invite = fox.lookup_invitation(token: params["token"])
+# invite["email"], invite["application"]["name"], invite["password"]["required"], invite["user_fields"] ...
+fox.accept_invitation(token: params["token"], password: password, name: "Ayşe")
+```
+
+### Microsoft, GitHub and Apple
+
+```ruby
+redirect_to fox.oauth_sign_in_url(provider: "github", # google, microsoft, github or apple
+                                  redirect_uri: "https://your.app/auth/callback", state: session[:fox_state])
+# The return is handled by handle_redirect exactly like Google.
+```
+
+Any other provider raises `invalid_provider` (status 0). A return with `fox_error` raises with
+that code and the message "The sign-in did not finish (...)."; it is not retryable for
+`access_denied` and `email_not_verified`.
+
+### Magic links
+
+```ruby
+fox.send_magic_link(email: email, redirect_uri: "https://your.app/auth/callback") # link_sent
+# On https://your.app/auth/callback?fox_magic=...&fox_region=...
+fox.handle_redirect(request.url) # signs in; no state check (the link may open in another browser)
+```
+
+### Two-factor by SMS
+
+```ruby
+# Sign-in that returned mfa_required with "sms" in r["factors"]:
+fox.send_mfa_sms_code(mfa_token: r["mfa_token"])
+fox.verify_mfa(mfa_token: r["mfa_token"], code: code, factor: "sms")
+
+# The signed-in user turns it on (or with mfa_token: during mfa_setup_required):
+fox.setup_sms_mfa(phone: "+905321234567") # texts a code
+fox.enable_sms_mfa(code: code)            # {"phone" => "+905321234567", "user" => nil}
+fox.send_sms_mfa_code                     # a code for remove_sms_mfa or step_up
+fox.remove_sms_mfa(code: code)
+```
+
+`mfa_required` and `mfa_setup_required` carry `"factors"` (`totp`, `sms`, `passkey`, `recovery`)
+when the server sends them.
+
+### Passkeys
+
+Ruby runs on your server, so the browser runs the WebAuthn prompt: pass it `"options"`
+(`navigator.credentials.create({ publicKey: options })` or `.get(...)`) and post
+`credential.toJSON()` back. The credential is accepted as a Hash or a JSON String.
+
+```ruby
+c = fox.start_passkey_registration # {"passkey_token", "options", "expires_in"}
+pk = fox.finish_passkey_registration(passkey_token: c["passkey_token"], credential: json, name: "iPhone")
+fox.list_passkeys                  # [{"id", "name", "backed_up", "created_at", "last_used_at"}]
+fox.rename_passkey(id: pk["id"], name: "Work phone")
+fox.delete_passkey(id: pk["id"])
+
+c = fox.start_passkey_sign_in      # sign in with a passkey, no email typed
+fox.finish_passkey_sign_in(passkey_token: c["passkey_token"], credential: json)
+
+c = fox.start_passkey_mfa(mfa_token: r["mfa_token"]) # "passkey" in r["factors"]
+fox.finish_passkey_mfa(mfa_token: r["mfa_token"], passkey_token: c["passkey_token"], credential: json)
+```
+
+### Hosted pages
+
+Fox Login can host the sign-in, sign-up and reset pages; your app gets a code back (PKCE S256
+and state):
+
+```ruby
+pkce = FoxLogin::Client.create_pkce
+session[:fox_hosted] = { state: SecureRandom.hex(16), code_verifier: pkce["verifier"],
+                         redirect_uri: "https://your.app/auth/hosted" }
+redirect_to fox.hosted_sign_in_url(redirect_uri: "https://your.app/auth/hosted",
+                                   state: session[:fox_hosted][:state], code_challenge: pkce["challenge"],
+                                   page: "sign-in", locale: "tr") # sign-in, sign-up or reset-password
+
+# https://your.app/auth/hosted?code=...&state=...&fox_region=...
+fox.handle_hosted_redirect(request.url, **session[:fox_hosted]) # invalid_state on a mismatch
+redirect_to fox.hosted_sign_out_url(redirect_uri: "https://your.app/") # sign out there too
+```
+
+The code is exchanged at the region the page returned (`fox_region`), with
+`POST /v1/client/hosted/token`.
+
 ## Server: check tokens and manage users
 
 ```ruby
@@ -212,10 +340,61 @@ app = org.applications.create(name: "Anka Market", region: "TR")
 
 Keep both keys on your server. Never ship them to a browser or app.
 
-`FoxLogin.verify_token` accepts only EdDSA (Ed25519) tokens issued by
-`https://api.foxlogin.app`, caches the public keys for an hour and refetches them once when it
-sees a new key id. Pass `keys:` to verify offline against a fixed JWKS document (useful in
-tests).
+### Token algorithms (SDK contract 0.10)
+
+Fox Login signs each application's tokens with EdDSA (Ed25519) or ML-DSA-44 (FIPS 204, JWK
+`kty: "AKP"`, RFC 9964); the JWKS can hold several keys. `FoxLogin.verify_token` picks the key by
+`kid`, requires the token's `alg` to be that key's algorithm, refuses tokens without `kid` and with
+`crit` or `b64`, checks `iss`, `exp` (60 s leeway), `nbf` and `sub`, and caches the key set for an
+hour (an unknown `kid` refetches it at most every 30 s). A failing JWKS endpoint raises
+`jwks_fetch_failed`. Pass `keys:` (a JWKS document) to verify offline.
+
+- Pin the application's algorithm (`admin.applications.get(app_id)["token_alg"]`) so a token
+  signed with another algorithm is refused:
+
+  ```ruby
+  FoxLogin.verify_token(token, application_id: "app_...", algorithm: "EdDSA")
+  ```
+
+  Any value other than `"EdDSA"` or `"ML-DSA-44"` raises `invalid_option` (status 0).
+- ML-DSA-44 is verified by OpenSSL through Ruby's `openssl` gem, which needs a gem with
+  `OpenSSL::PKey.new_raw_public_key` on OpenSSL 3.5 or later (`FoxLogin.ml_dsa_44_available?`). Without it an ML-DSA-44 token is refused
+  with `invalid_token` ("ML-DSA-44 is not available in this Ruby ..."); it is never accepted
+  unchecked.
+
+### Require a recent sign-in
+
+Claims carry `amr`, `auth_time`, `mfa`, `mfa_time`, `email` and `email_verified` when the token
+has them:
+
+```ruby
+claims = FoxLogin.verify_token(token, application_id: "app_...")
+FoxLogin.require_fresh_auth(claims, max_age: 300)                 # signed in within 5 minutes
+FoxLogin.require_fresh_auth(claims, mfa: true, mfa_max_age: 300)  # fresh 2FA
+# Otherwise FoxLogin::Error step_up_required (403), details["factor"] "password" or "mfa":
+# return it to the client, which calls fox.step_up and tries again.
+```
+
+### Users, invitations and providers
+
+```ruby
+admin.users.batch("app_...", %w[usr_eu_1 usr_tr_2]) # data, not_found, regions_unavailable, partial
+admin.users.passkeys("app_...", "usr_eu_1")
+admin.users.delete_passkey("app_...", "usr_eu_1", "pk_...")
+
+inv = admin.invitations.create("app_...", email: "ayse@anka.com.tr", country: "TR", name: "Ayşe",
+                                          labels: { "role" => "admin" }, redirect_url: "https://your.app/join",
+                                          expires_in_days: 7)
+admin.invitations.bulk("app_...", emails: [...], country: "TR")    # per-address results
+admin.invitations.list("app_...", status: "pending", limit: 50)    # next_cursor, counts
+admin.invitations.resend("app_...", inv["id"])
+admin.invitations.revoke("app_...", inv["id"])
+
+admin.providers.list("app_...") # google, microsoft, github, apple; secrets are never returned
+admin.providers.update("app_...", "github", enabled: true, mode: "custom", # "platform" is Google only
+                       credentials: { client_id: ENV.fetch("GITHUB_CLIENT_ID"),
+                                      client_secret: ENV.fetch("GITHUB_CLIENT_SECRET") })
+```
 
 ### Rack middleware
 
@@ -245,7 +424,7 @@ use FoxLoginAuth
 
 Every failure raises `FoxLogin::Error` with `status`, `code` (`invalid_credentials`,
 `invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
-`wrong_application`, ...), `message`, `retryable` and `retry_after` (seconds).
+`wrong_application`, `jwks_fetch_failed`, `step_up_required`, ...), `message`, `retryable` and `retry_after` (seconds).
 
 ## Other languages
 

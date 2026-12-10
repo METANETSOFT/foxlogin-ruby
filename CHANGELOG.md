@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.10.0.beta.1 — 2026-12-10
+
+Pre-release for SDK contract 0.10.
+
+- Token verification: EdDSA and ML-DSA-44 (RFC 9964, JWK `kty: "AKP"`) keys in one JWKS; the key
+  is chosen by `kid` and the token's `alg` must be that key's algorithm; tokens without `kid`, with
+  `crit` or `b64` are refused; `nbf` and a non-empty `sub` are checked. New `algorithm:` option
+  pins the application's algorithm (`invalid_option` for anything else). The JWKS is cached for
+  an hour and an unknown `kid` refetches it at most every 30 s; a failing JWKS endpoint raises
+  `jwks_fetch_failed` (status = HTTP status or 0, retryable on 5xx and network errors). `keys:`
+  also takes a list of JWKs. ML-DSA-44 is verified by OpenSSL through Ruby's `openssl` gem (a gem
+  with `OpenSSL::PKey.new_raw_public_key` on OpenSSL 3.5+, `FoxLogin.ml_dsa_44_available?`); without it ML-DSA-44 tokens fail closed
+  (`invalid_token`). New `FoxLogin.parse_jwks` and `FoxLogin.clear_jwks_cache`.
+- `FoxLogin.require_fresh_auth(claims, max_age:, mfa:, mfa_max_age:)` raises `step_up_required`
+  (403, `details["factor"]` `password` or `mfa`). Claims may carry `amr`, `auth_time`, `mfa`,
+  `mfa_time`, `email`, `email_verified`.
+- The verifier no longer uses the `jwt` and `jwt-eddsa` gems: they are development dependencies
+  now (the tests sign tokens with them). Require them yourself if your code uses them.
+- Client: sign-up in steps (`start_sign_up`, `check_sign_up_code`, `complete_sign_up`); password
+  reset by link (`start_password_reset(redirect_url:)`, `check_password_reset_link`,
+  `confirm_password_reset_link`); `step_up`; invitations (`lookup_invitation`,
+  `accept_invitation`); `oauth_sign_in_url` for Google, Microsoft, GitHub and Apple
+  (`invalid_provider` otherwise); magic links (`send_magic_link`, `sign_in_with_magic_link`,
+  `handle_redirect` reads `fox_magic`); SMS two-factor (`send_mfa_sms_code`, `verify_mfa(factor:)`,
+  `setup_sms_mfa`, `enable_sms_mfa`, `send_sms_mfa_code`, `remove_sms_mfa`); passkeys
+  (registration, list, rename, delete, sign-in and second factor); hosted pages
+  (`Client.create_pkce`, `hosted_sign_in_url`, `exchange_hosted_code`, `handle_hosted_redirect`,
+  `hosted_sign_out_url`). `mfa_required` / `mfa_setup_required` results carry `"factors"` when the
+  server sends them; the stored session keeps its `session_id`. `start_password_reset` now returns
+  `{"status" => ...}` only. `handle_redirect` errors read "The sign-in did not finish (...)." and
+  are not retryable for `access_denied` and `email_not_verified`.
+- Management: `users.batch`, `users.passkeys`, `users.delete_passkey`, `invitations` (`create`,
+  `bulk`, `list`, `get`, `revoke`, `resend`) and `providers` (`list`, `get`, `update`).
+  Applications carry `token_alg`.
+
 ## 0.9.0 — 2026-12-04
 
 Covers JS SDK 0.7.0–0.9.0 (this gem skipped 0.7.0 and 0.8.0).
