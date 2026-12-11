@@ -576,7 +576,8 @@ module FoxLogin
 
     # What an invitation link (+fit_...+ token) invites to: "application"
     # ({"id", "name"}), "email" (already verified), "country", "name",
-    # "profile", "inviter_name", "labels", "redirect_url", "expires_at",
+    # "profile", "inviter_name", "labels" (each value a String or an Array of
+    # Strings, as on "user"), "redirect_url", "expires_at",
     # "password" ({"allowed", "required"}) and "user_fields". Sent to the
     # region the token names (following one +wrong_region+ answer).
     def lookup_invitation(token:)

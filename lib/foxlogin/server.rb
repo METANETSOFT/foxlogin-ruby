@@ -29,6 +29,8 @@ module FoxLogin
     # to verify offline instead of fetching +jwks_url:+ (cached for an hour; an unknown kid
     # refetches it at most every 30 seconds).
     #
+    # Each value of the +labels+ claim is a String or an Array of Strings.
+    #
     # Returns the claims Hash (+sub+, +rgn+, +app+, +sid+, +labels+, and +amr+, +auth_time+,
     # +mfa+, +mfa_time+, +email+, +email_verified+ when the token has them), or raises
     # FoxLogin::Error with code +invalid_token+, +wrong_application+, +jwks_fetch_failed+ or

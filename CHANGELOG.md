@@ -34,6 +34,11 @@ Pre-release for SDK contract 0.10.
 - Management: `users.batch`, `users.passkeys`, `users.delete_passkey`, `invitations` (`create`,
   `bulk`, `list`, `get`, `revoke`, `resend`) and `providers` (`list`, `get`, `update`).
   Applications carry `token_alg`.
+- **Labels are a String or an Array of Strings.** Documented for the `labels` of users,
+  invitations and token claims and for the `labels:` argument of `users.create`,
+  `invitations.create` and `invitations.bulk`; the server sends an Array for a label group
+  with `selection: multiple`. No code change: the Hashes were always passed through as
+  received. New tests cover both shapes.
 
 ## 0.9.0 — 2026-12-04
 

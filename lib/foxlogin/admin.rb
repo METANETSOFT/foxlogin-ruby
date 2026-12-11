@@ -87,6 +87,8 @@ module FoxLogin
         @admin = admin
       end
 
+      # Creates a user. +labels+ is a Hash; each value is a String or an Array of Strings
+      # (<tt>{ "store" => "kadikoy", "roles" => %w[owner staff] }</tt>).
       def create(app_id, email:, country:, name: nil, labels: nil, password: nil, email_verified: false)
         @admin.call(
           "POST",
@@ -141,7 +143,8 @@ module FoxLogin
       end
 
       # Invites one person. +409 invitation_exists+ or +email_exists+ when the
-      # address is already invited or has an account.
+      # address is already invited or has an account. Each value of +labels+ is a
+      # String or an Array of Strings.
       def create(app_id, email:, country:, name: nil, profile: nil, labels: nil, redirect_url: nil,
                  expires_in_days: nil, inviter_name: nil)
         body = { email: email, country: country }
