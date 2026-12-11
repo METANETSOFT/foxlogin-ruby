@@ -4,6 +4,14 @@
 
 Pre-release for SDK contract 0.10.
 
+- Calls after sign-in go to the account's region: refresh, sign-out, profile, two-factor
+  setup, step-up, passkeys and SMS go to the host of the region the account lives in (the
+  user's `region`, else the token's `rgn`, else the `usr_<region>_` id), whichever host the
+  sign-in went to. Before, a stored session could keep the entry host (EU) for an account in
+  TR and those calls were refused (`401 invalid_token`; a refused refresh signed out), and
+  with a `base_url:` override an account of the entry region was sent to the public host. A
+  `409 wrong_region` on such a call is followed once and its host remembered. New
+  `account_host`: that host, for your own calls with the access token.
 - Token verification: EdDSA and ML-DSA-44 (RFC 9964, JWK `kty: "AKP"`) keys in one JWKS; the key
   is chosen by `kid` and the token's `alg` must be that key's algorithm; tokens without `kid`, with
   `crit` or `b64` are refused; `nbf` and a non-empty `sub` are checked. New `algorithm:` option

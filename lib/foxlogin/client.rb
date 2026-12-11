@@ -19,12 +19,15 @@ module FoxLogin
   # Users are stored in their country's region. The client sends each call
   # to the right region host: sign-up to the country's region, sign-in and
   # codes to the region that has the address (asked via
-  # <tt>/v1/client/locate</tt>), session calls (refresh, sign-out, 2FA,
-  # profile) to the user's region.
+  # <tt>/v1/client/locate</tt>), every call after sign-in to the region the
+  # account lives in (#account_host).
   class Client
-    # +host+ is the user's region host: refresh, sign-out and profile calls go there.
+    # +host+ is a host a region named for this account with 409
+    # +wrong_region+ (+host_region+ is set then). Without +host_region+ it is
+    # the host the sign-in went to, kept by older versions and not used: calls
+    # after sign-in go to the host of the account's region.
     # +session_id+ is nil for sessions stored before 0.10.0.
-    Stored = Struct.new(:user, :refresh_token, :access_token, :expires_at, :host, :session_id)
+    Stored = Struct.new(:user, :refresh_token, :access_token, :expires_at, :host, :session_id, :host_region)
 
     # The social sign-in providers #oauth_sign_in_url accepts.
     SOCIAL_PROVIDERS = %w[google microsoft github apple].freeze
@@ -48,6 +51,8 @@ module FoxLogin
       @host_overrides = (region_hosts || {}).each_with_object({}) do |(region, host), h|
         h[region.to_s.upcase] = host.to_s.sub(%r{/\z}, "")
       end
+      # The region of the publishable key ("EU" for pk_live_eu_...).
+      @entry_region = publishable_key.to_s[/\Apk_(?:live|test)_([a-z]{2})_/, 1].to_s.upcase
       @config = nil
       @email_hosts = {}
       @mfa_hosts = {}
@@ -443,8 +448,7 @@ module FoxLogin
       token = get_token
       raise signed_out_error unless token
 
-      user = Http.request(@transport, "GET", "#{session_host}/v1/client/profile",
-                          headers: { "authorization" => "Bearer #{token}" })
+      user = at_account_host("GET", "/v1/client/profile", token)
       update_stored_user(user)
       user
     end
@@ -464,8 +468,7 @@ module FoxLogin
       body = {}
       body[:name] = name unless UNSET.equal?(name)
       body[:profile] = profile unless UNSET.equal?(profile)
-      user = Http.request(@transport, "PATCH", "#{session_host}/v1/client/profile",
-                          headers: { "authorization" => "Bearer #{token}" }, json_body: body)
+      user = at_account_host("PATCH", "/v1/client/profile", token, body)
       update_stored_user(user)
       user
     end
@@ -565,7 +568,8 @@ module FoxLogin
 
           @session = Stored.new(@session.user, @session.refresh_token, r["access_token"],
                                 Time.now.to_f + r["expires_in"].to_i, @session.host,
-                                r["session_id"].is_a?(String) && !r["session_id"].empty? ? r["session_id"] : @session.session_id)
+                                r["session_id"].is_a?(String) && !r["session_id"].empty? ? r["session_id"] : @session.session_id,
+                                @session.host_region)
         end
         @storage.set(@storage_key, dump_session(session)) if session
       end
@@ -814,6 +818,13 @@ module FoxLogin
       "#{session_host}/hosted/sign-out?#{URI.encode_www_form(query)}"
     end
 
+    # The host of the region the signed-in user's account lives in (the
+    # entry host when signed out). For your own calls to the end-user API
+    # with #get_token.
+    def account_host
+      session_host
+    end
+
     private
 
     # {"status" => the server's status, or +default+}.
@@ -845,9 +856,7 @@ module FoxLogin
       token = get_token
       raise signed_out_error unless token
 
-      Http.request(@transport, method, "#{session_host}#{path}",
-                   headers: { "x-fox-publishable-key" => @key, "authorization" => "Bearer #{token}" },
-                   json_body: body)
+      at_account_host(method, path, token, body)
     end
 
     # The authenticator's answer as a Hash (from a Hash or a JSON String).
@@ -954,9 +963,7 @@ module FoxLogin
       token = get_token
       raise signed_out_error unless token
 
-      Http.request(@transport, "POST", "#{session_host}#{path}",
-                   headers: { "x-fox-publishable-key" => @key, "authorization" => "Bearer #{token}" },
-                   json_body: body)
+      at_account_host("POST", path, token, body)
     end
 
     # Query parameters of a redirect URL (String) or a params Hash, as a
@@ -989,14 +996,72 @@ module FoxLogin
       email.to_s.strip.downcase
     end
 
-    # Host of the signed-in user's region (entry host when signed out).
+    # Host of the region the signed-in account lives in: every call after
+    # sign-in (refresh, sign-out, profile, password, sessions, MFA, step-up,
+    # passkeys, SMS) goes there, whichever host the sign-in went to. A host
+    # learned from 409 +wrong_region+ wins. The entry host when signed out.
     def session_host
       session = @mutex.synchronize { @session }
       return @base_url unless session
-      return session.host if session.host
+      return session.host if session.host && session.host_region
 
-      region = session.user.is_a?(Hash) ? session.user["region"] : nil
-      region.is_a?(String) && !region.empty? ? host_of(region) : @base_url
+      region = account_region(session)
+      return session.host || @base_url unless region
+      return @host_overrides[region] if @host_overrides[region]
+      # The entry region's host is base_url (tests and self-hosting may override it).
+      return @base_url if region == @entry_region
+
+      host_of(region)
+    end
+
+    # The region the signed-in account lives in: the user's +region+, else
+    # the +rgn+ claim of the access token, else the region in the user id
+    # (<tt>usr_tr_...</tt>). nil when none names one.
+    def account_region(session)
+      user = session.user.is_a?(Hash) ? session.user : {}
+      region = user["region"]
+      return region.upcase if region.is_a?(String) && !region.strip.empty?
+
+      rgn = rgn_of_token(session.access_token)
+      return rgn if rgn
+
+      user["id"].to_s[/\Ausr_([a-z]{2})_/, 1]&.upcase
+    end
+
+    # The +rgn+ claim of a JWT (read, not verified); nil when it has none.
+    def rgn_of_token(token)
+      part = token.to_s.split(".")[1]
+      return nil unless part
+
+      claims = JSON.parse((part + ("=" * (-part.length % 4))).tr("-_", "+/").unpack1("m").force_encoding("UTF-8"))
+      rgn = claims.is_a?(Hash) ? claims["rgn"] : nil
+      rgn.is_a?(String) && !rgn.strip.empty? ? rgn.upcase : nil
+    rescue ArgumentError, EncodingError, JSON::ParserError
+      nil
+    end
+
+    # A call after sign-in at the account's host (+token+ nil sends no
+    # Authorization); follows one 409 +wrong_region+ and remembers the host it
+    # names.
+    def at_account_host(method, path, token, body = Http::NO_BODY)
+      headers = { "x-fox-publishable-key" => @key }
+      headers["authorization"] = "Bearer #{token}" if token
+      begin
+        Http.request(@transport, method, "#{session_host}#{path}", headers: headers, json_body: body)
+      rescue FoxLogin::Error => e
+        host = wrong_region_host(e) || raise
+        region = e.details["region"].to_s.upcase
+        session = @mutex.synchronize do
+          next nil unless @session
+
+          @session = @session.dup.tap do |s|
+            s.host = host
+            s.host_region = region.empty? ? "?" : region
+          end
+        end
+        @storage.set(@storage_key, dump_session(session)) if session
+        Http.request(@transport, method, "#{host}#{path}", headers: headers, json_body: body)
+      end
     end
 
     def signed_out_error
@@ -1008,7 +1073,7 @@ module FoxLogin
         next nil unless @session
 
         @session = Stored.new(user, @session.refresh_token, @session.access_token, @session.expires_at, @session.host,
-                              @session.session_id)
+                              @session.session_id, @session.host_region)
       end
       return unless session
 
@@ -1021,7 +1086,7 @@ module FoxLogin
       return nil unless session
 
       begin
-        pair = post("/v1/client/token", { refresh_token: session.refresh_token }, session_host)
+        pair = at_account_host("POST", "/v1/client/token", nil, { refresh_token: session.refresh_token })
       rescue FoxLogin::Error => e
         if e.status == 401
           clear
@@ -1051,7 +1116,9 @@ module FoxLogin
           token_pair["access_token"],
           Time.now.to_f + token_pair["expires_in"],
           host || @session&.host,
-          token_pair["session_id"].is_a?(String) && !token_pair["session_id"].empty? ? token_pair["session_id"] : @session&.session_id
+          token_pair["session_id"].is_a?(String) && !token_pair["session_id"].empty? ? token_pair["session_id"] : @session&.session_id,
+          # A new sign-in (host given) drops a host learned from wrong_region.
+          host ? nil : @session&.host_region
         )
       end
       @storage.set(@storage_key, dump_session(session))
@@ -1081,14 +1148,16 @@ module FoxLogin
         "access_token" => session.access_token,
         "expires_at" => session.expires_at,
         "host" => session.host,
-        "session_id" => session.session_id
+        "session_id" => session.session_id,
+        "host_region" => session.host_region
       )
     end
 
     def load_session(raw)
       data = JSON.parse(raw)
+      host_region = data["host_region"].is_a?(String) && !data["host_region"].empty? ? data["host_region"] : nil
       Stored.new(data["user"], data["refresh_token"], data["access_token"], data["expires_at"], data["host"],
-                 data["session_id"])
+                 data["session_id"], host_region)
     end
   end
 end
