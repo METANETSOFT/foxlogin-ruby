@@ -19,7 +19,11 @@ module FoxLogin
     attr_reader :applications, :users, :invitations, :providers
 
     # @raise [FoxLogin::Error] code +invalid_api_key+ when the key starts with neither +sk_+ nor +fk_+
-    def initialize(api_key: nil, secret_key: nil, base_url: nil, transport: nil)
+    #
+    # Hosts and paths come from the discovery document (FoxLogin::Discovery). +base_url:+ pins the
+    # Management API host (and reads the document there), +discovery_url:+ reads it elsewhere,
+    # +allowed_hosts:+ lets it name hosts outside foxlogin.app.
+    def initialize(api_key: nil, secret_key: nil, base_url: nil, transport: nil, discovery_url: nil, allowed_hosts: nil)
       key = secret_key.nil? ? api_key : secret_key
       unless key.to_s.start_with?("sk_", "fk_")
         raise FoxLogin::Error.new(
@@ -30,8 +34,11 @@ module FoxLogin
       end
 
       @key = key
-      @base = (base_url || ISSUER).sub(%r{/\z}, "")
+      @base = base_url.nil? || base_url.to_s.empty? ? nil : base_url.to_s.sub(%r{/+\z}, "")
       @transport = transport || NetHttpTransport.new
+      @discovery = Discovery.shared(discovery_url || @base || Discovery::DEFAULT_BASE_URL,
+                                    HostPolicy.new([base_url, discovery_url], allowed_hosts || []),
+                                    transport || Discovery.default_transport)
       @applications = Applications.new(self)
       @users = Users.new(self)
       @invitations = Invitations.new(self)
@@ -45,14 +52,42 @@ module FoxLogin
 
     # @api private
     def call(method, path, body = Http::NO_BODY)
-      Http.request(
-        @transport,
-        method,
-        "#{@base}/v1#{path}",
-        headers: { "authorization" => "Bearer #{@key}" },
-        json_body: body
-      )
+      doc = @discovery.get
+      method, full = Discovery.resolve(doc, method, "/v1#{path}")
+      Http.request(@transport, method, "#{host(doc)}#{full}",
+                   headers: { "authorization" => "Bearer #{@key}" }, json_body: body)
     end
+
+    # The discovery document in use (see Client#get_discovery).
+    def get_discovery
+      @discovery.get
+    end
+
+    # Sends any Management API operation of the discovery document by its name (+operationId+
+    # in the API reference), also one newer than this gem, with the key as Bearer. +{name}+
+    # placeholders of its path come from +params+ (URL-encoded); +query+ is added and +body+
+    # sent as JSON. An end-user operation raises +wrong_server+.
+    #
+    #   admin.request("users.sessions.revoke_all", params: { app_id: "app_...", user_id: "usr_..." })
+    def request(operation, params: {}, query: {}, body: Http::NO_BODY)
+      doc = @discovery.get
+      op = Discovery.operation(doc, operation)
+      unless op["server"] == "management"
+        raise FoxLogin::Error.new(status: 0, code: "wrong_server",
+                                  message: "\"#{operation}\" is not a Management API operation (server \"#{op['server']}\").",
+                                  details: { "server" => op["server"] })
+      end
+      Http.request(@transport, op["method"], "#{host(doc)}#{Discovery.fill_path(op, params, query)}",
+                   headers: { "authorization" => "Bearer #{@key}" }, json_body: body.nil? ? Http::NO_BODY : body)
+    end
+
+    private
+
+    def host(doc)
+      @base || doc["management_api"]
+    end
+
+    public
 
     class Applications
       def initialize(admin)

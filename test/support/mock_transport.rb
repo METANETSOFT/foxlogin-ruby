@@ -23,6 +23,8 @@ module Support
 
     def call(method, url, headers: {}, body: nil)
       path = URI.parse(url).path
+      # No discovery document (SDK contract 0.11): the built-in hosts and paths. Not recorded.
+      return FoxLogin::HttpResponse.new(status: 404, body: '{"error":{"code":"not_found","message":"no"}}') if path == FoxLogin::Discovery::PATH
       record = Call.new(method, url, path, headers, body)
       @calls << record
 

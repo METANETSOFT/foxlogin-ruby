@@ -68,18 +68,24 @@ module FoxLogin
     # The VerificationKey for +kid+, or raises +invalid_token+ ("Unknown key id.") or
     # +jwks_fetch_failed+.
     def key_for(url, kid, transport)
+      find(url, kid, transport) || raise(FoxLogin.invalid_token("Unknown key id."))
+    end
+
+    # The VerificationKey for +kid+ in the set at +url+, or nil when the set has no such key.
+    # Raises +jwks_fetch_failed+.
+    def find(url, kid, transport)
       now = monotonic_now
       entry = @mutex.synchronize { @entries[url] }
       if entry && now - entry[:fetched_at] < @ttl
         found = entry[:keys][kid]
         return found if found
         # Tokens with made-up key ids must not make us hammer the JWKS endpoint.
-        raise FoxLogin.invalid_token("Unknown key id.") if now - entry[:fetched_at] < UNKNOWN_KID_COOLDOWN
+        return nil if now - entry[:fetched_at] < UNKNOWN_KID_COOLDOWN
       end
 
       keys = fetch(url, transport)
       @mutex.synchronize { @entries[url] = { keys: keys, fetched_at: monotonic_now } }
-      keys[kid] || raise(FoxLogin.invalid_token("Unknown key id."))
+      keys[kid]
     end
 
     def clear

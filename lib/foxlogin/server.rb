@@ -9,6 +9,8 @@ module FoxLogin
   @default_transport = NetHttpTransport.new
 
   LEEWAY = 60 # seconds
+  # An unknown kid reads the discovery document again at most this often.
+  UNKNOWN_KID_DOCUMENT_COOLDOWN = 30 # seconds
   ML_DSA_44_SIGNATURE_BYTES = 2420
 
   class << self
@@ -29,13 +31,20 @@ module FoxLogin
     # to verify offline instead of fetching +jwks_url:+ (cached for an hour; an unknown kid
     # refetches it at most every 30 seconds).
     #
+    # Without +keys:+ or +jwks_url:+ the keys come from the discovery document (FoxLogin::Discovery):
+    # the key set of every region it lists (+jwks_uris+), and the issuer is the document's
+    # (+issuer:+ overrides it). An unknown kid reads the document again at most every 30 seconds,
+    # so a key of a region added later is found. +discovery_url:+ reads the document elsewhere,
+    # +allowed_hosts:+ lets it name hosts outside foxlogin.app.
+    #
     # Each value of the +labels+ claim is a String or an Array of Strings.
     #
     # Returns the claims Hash (+sub+, +rgn+, +app+, +sid+, +labels+, and +amr+, +auth_time+,
     # +mfa+, +mfa_time+, +email+, +email_verified+ when the token has them), or raises
     # FoxLogin::Error with code +invalid_token+, +wrong_application+, +jwks_fetch_failed+ or
     # +invalid_option+ (an unknown +algorithm:+, status 0).
-    def verify_token(token, jwks_url: nil, application_id: nil, keys: nil, transport: nil, algorithm: nil)
+    def verify_token(token, jwks_url: nil, application_id: nil, keys: nil, transport: nil, algorithm: nil,
+                     issuer: nil, discovery_url: nil, allowed_hosts: nil)
       if algorithm && !ALGORITHMS.include?(algorithm)
         raise FoxLogin::Error.new(status: 0, code: "invalid_option", message: "algorithm must be EdDSA or ML-DSA-44.",
                                   details: { "field" => "algorithm" })
@@ -56,7 +65,7 @@ module FoxLogin
         raise invalid_token("The application's tokens are signed with #{algorithm}; this token uses #{alg}.")
       end
 
-      key = keys ? injected_key(keys, kid) : @jwks_cache.key_for(jwks_url || DEFAULT_JWKS_URL, kid, transport || @default_transport)
+      key, expected_issuer = find_key(kid, keys, jwks_url, transport, issuer, discovery_url, allowed_hosts)
       raise invalid_token("The token's algorithm is not the algorithm of its key.") unless key.alg == alg
 
       signature = decode_part(parts[2], "signature")
@@ -65,7 +74,7 @@ module FoxLogin
       raise invalid_token("Signature verification failed.") unless valid
 
       claims = decode_object(parts[1], "payload")
-      check_registered_claims(claims)
+      check_registered_claims(claims, expected_issuer)
 
       if application_id && claims["app"] != application_id
         raise FoxLogin::Error.new(status: 401, code: "wrong_application", message: "The token belongs to another application.")
@@ -160,9 +169,9 @@ module FoxLogin
       false
     end
 
-    def check_registered_claims(claims)
+    def check_registered_claims(claims, issuer)
       now = Time.now.to_i
-      raise invalid_token("Unexpected issuer.") unless claims["iss"] == ISSUER
+      raise invalid_token("Unexpected issuer.") unless claims["iss"] == issuer
 
       exp = claims["exp"]
       raise invalid_token("The token has no expiry.") unless exp.is_a?(Integer)
@@ -187,6 +196,47 @@ module FoxLogin
 
     def decode_part(part, what)
       base64url_decode(part) || raise(invalid_token("Malformed token #{what}."))
+    end
+
+    # [key, issuer]. Without +keys:+ or +jwks_url:+ the key is looked up in the key set of every
+    # region the discovery document lists, and the issuer is the document's.
+    def find_key(kid, keys, jwks_url, transport, issuer, discovery_url, allowed_hosts)
+      return [injected_key(keys, kid), issuer || ISSUER] if keys
+      return [@jwks_cache.key_for(jwks_url, kid, transport || @default_transport), issuer || ISSUER] if jwks_url
+
+      discovery = Discovery.shared(discovery_url || Discovery::DEFAULT_BASE_URL,
+                                   HostPolicy.new([discovery_url], allowed_hosts || []),
+                                   transport || Discovery.default_transport)
+      doc = discovery.get
+      key = key_in(doc["jwks_uris"], kid, transport || @default_transport)
+      unless key
+        # A key of a region added later: read the document again (at most every 30 s), then its
+        # key sets.
+        discovery.refresh_if_older(UNKNOWN_KID_DOCUMENT_COOLDOWN)
+        doc = discovery.current
+        key = key_in(doc["jwks_uris"], kid, transport || @default_transport)
+      end
+      raise invalid_token("Unknown key id.") unless key
+
+      [key, issuer || doc["issuer"]]
+    end
+
+    # The key in any of these key sets. A set that cannot be read is skipped; when none holds the
+    # key and one could not be read, that error is raised.
+    def key_in(urls, kid, transport)
+      error = nil
+      (urls.empty? ? [DEFAULT_JWKS_URL] : urls).each do |url|
+        found = begin
+          @jwks_cache.find(url, kid, transport)
+        rescue FoxLogin::Error => e
+          error ||= e
+          nil
+        end
+        return found if found
+      end
+      raise error if error
+
+      nil
     end
 
     def injected_key(keys, kid)

@@ -28,6 +28,9 @@ class AccountRegionTest < Minitest::Test
     def call(method, url, headers: {}, body: nil)
       uri = URI.parse(url)
       path = uri.path
+      # No discovery document (SDK contract 0.11): the built-in hosts and paths. Not recorded.
+      return FoxLogin::HttpResponse.new(status: 404, body: nil) if path == FoxLogin::Discovery::PATH
+
       signed = headers.key?("authorization") || ["/v1/client/token", "/v1/client/sign_out"].include?(path)
       @calls << [uri.host, signed]
       status, answer = respond(method, uri.host, path, signed)

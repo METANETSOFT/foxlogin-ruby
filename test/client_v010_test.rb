@@ -35,6 +35,8 @@ class ClientV010Test < Minitest::Test
       uri = URI.parse(url)
       host_path = "#{uri.host}#{uri.path}"
       return respond(200, @app_config) if uri.path == "/v1/client/app"
+      # No discovery document (SDK contract 0.11): the built-in hosts and paths. Not recorded.
+      return respond(404, { "error" => { "code" => "not_found", "message" => "no" } }) if uri.path == FoxLogin::Discovery::PATH
 
       @calls << Call.new(method, url, host_path, headers, body)
       answer = @routes["#{method} #{host_path}"]

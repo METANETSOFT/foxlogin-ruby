@@ -44,10 +44,16 @@ module FoxLogin
     # +base_url+ overrides the entry region host and +region_hosts+ the host
     # of each region, e.g. <tt>{"EU" => "http://localhost:8081", "TR" =>
     # "http://localhost:8082"}</tt> (tests, self-hosting).
-    def initialize(publishable_key:, base_url: nil, storage: nil, transport: nil, region_hosts: nil)
+    #
+    # Hosts and paths come from the discovery document (#get_discovery), read
+    # from +discovery_url+, else +base_url+, else the publishable key's region
+    # host. +allowed_hosts+ (<tt>["auth.example.com", "http://localhost:8081"]</tt>)
+    # lets it name hosts outside foxlogin.app.
+    def initialize(publishable_key:, base_url: nil, storage: nil, transport: nil, region_hosts: nil,
+                   discovery_url: nil, allowed_hosts: nil)
       @key = publishable_key
-      @base_url = (base_url || "https://#{FoxLogin.region_from_publishable_key(publishable_key)}.auth.foxlogin.app")
-                  .sub(%r{/\z}, "")
+      @explicit_base = base_url.nil? || base_url.to_s.empty? ? nil : base_url.to_s.sub(%r{/+\z}, "")
+      @base_url = @explicit_base || Discovery.builtin_region_host(FoxLogin.region_from_publishable_key(publishable_key))
       @host_overrides = (region_hosts || {}).each_with_object({}) do |(region, host), h|
         h[region.to_s.upcase] = host.to_s.sub(%r{/\z}, "")
       end
@@ -58,6 +64,8 @@ module FoxLogin
       @mfa_hosts = {}
       @storage = storage || MemoryStorage.new
       @transport = transport || NetHttpTransport.new
+      @discovery = Discovery.new(discovery_url || @base_url, HostPolicy.new([base_url, discovery_url], allowed_hosts || []),
+                                 transport || Discovery.default_transport, store: @storage)
       @storage_key = "foxlogin:#{publishable_key[0, 24]}"
 
       @mutex = Mutex.new
@@ -111,7 +119,7 @@ module FoxLogin
       cached = @mutex.synchronize { @config }
       return cached if cached
 
-      config = Http.request(@transport, "GET", "#{@base_url}/v1/client/app", headers: { "x-fox-publishable-key" => @key })
+      config = http("GET", "#{entry_host}/v1/client/app", headers: { "x-fox-publishable-key" => @key })
       @mutex.synchronize { @config ||= config }
     end
 
@@ -182,7 +190,7 @@ module FoxLogin
     # after #send_mfa_sms_code); left out, the server decides. Sent to the
     # region that issued +mfa_token+. Stores the session.
     def verify_mfa(mfa_token:, code:, factor: nil)
-      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || entry_host
       body = { mfa_token: mfa_token, code: code }
       body[:factor] = factor if factor && !factor.to_s.empty?
       session = post("/v1/client/sign_in/mfa", body, host)
@@ -243,7 +251,7 @@ module FoxLogin
       query = { "publishable_key" => @key, "redirect_uri" => redirect_uri }
       query["state"] = state if state && !state.empty?
       query["country"] = country if country && !country.empty?
-      "#{@base_url}/v1/oauth/#{provider}/start?#{URI.encode_www_form(query)}"
+      page_url("#{entry_host}/v1/oauth/#{provider}/start?#{URI.encode_www_form(query)}")
     end
 
     # On the redirect URI: exchanges the +fox_code+ query parameter for a
@@ -254,7 +262,7 @@ module FoxLogin
     # means the sign-in did not finish. Pass the +fox_region+ query
     # parameter as +region+: the code is exchanged at that region's host.
     def exchange_google_code(code:, region: nil)
-      host = region && !region.to_s.empty? ? host_of(region) : @base_url
+      host = region && !region.to_s.empty? ? host_of(region) : entry_host
       complete_sign_in("/v1/client/oauth/token", { code: code }, host)
     end
 
@@ -327,7 +335,7 @@ module FoxLogin
     # {"country" => "US" or nil, "sign_up_allowed" => bool,
     # "sign_in_allowed" => bool, "ip_check" => bool}.
     def check_ip
-      r = Http.request(@transport, "GET", "#{@base_url}/v1/client/ip", headers: { "x-fox-publishable-key" => @key })
+      r = http("GET", "#{entry_host}/v1/client/ip", headers: { "x-fox-publishable-key" => @key })
       r = {} unless r.is_a?(Hash)
       {
         "country" => r["country"],
@@ -355,7 +363,7 @@ module FoxLogin
       r = mfa_call("/v1/client/mfa/totp/enable", { code: code }, mfa_token) || {}
       user = nil
       if mfa_token && r["user"] && r["access_token"]
-        host = @mutex.synchronize { @mfa_hosts.delete(mfa_token) } || @base_url
+        host = @mutex.synchronize { @mfa_hosts.delete(mfa_token) } || entry_host
         save(r["user"], r, host)
         user = r["user"]
       end
@@ -622,7 +630,7 @@ module FoxLogin
     # Signs in with the token of a magic link (+fox_magic+) at the region it
     # names (+fox_region+; left out, the entry host). No state check.
     def sign_in_with_magic_link(token:, region: nil)
-      host = region && !region.to_s.strip.empty? ? host_of(region) : @base_url
+      host = region && !region.to_s.strip.empty? ? host_of(region) : entry_host
       complete_sign_in("/v1/client/sign_in/magic_link/verify", { token: token }, host)
     end
 
@@ -631,7 +639,7 @@ module FoxLogin
     # Texts the code during a sign-in that returned +mfa_required+ with "sms"
     # in its "factors". Then call <tt>verify_mfa(mfa_token:, code:, factor: "sms")</tt>.
     def send_mfa_sms_code(mfa_token:)
-      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || entry_host
       status_of(post("/v1/client/sign_in/mfa/sms", { mfa_token: mfa_token }, host), "code_sent")
     end
 
@@ -652,7 +660,7 @@ module FoxLogin
       r = mfa_call("/v1/client/mfa/sms/enable", { code: code }, mfa_token) || {}
       user = nil
       if mfa_token && r["user"] && r["access_token"]
-        host = @mutex.synchronize { @mfa_hosts.delete(mfa_token) } || @base_url
+        host = @mutex.synchronize { @mfa_hosts.delete(mfa_token) } || entry_host
         save(r["user"], r, host)
         user = r["user"]
       end
@@ -713,27 +721,27 @@ module FoxLogin
     # Starts a sign-in with a passkey, with no email typed: {"passkey_token",
     # "options", "expires_in"}.
     def start_passkey_sign_in
-      Http.request(@transport, "POST", "#{@base_url}/v1/client/sign_in/passkey",
+      http("POST", "#{entry_host}/v1/client/sign_in/passkey",
                    headers: { "x-fox-publishable-key" => @key })
     end
 
     # Sends the authenticator's answer and signs the user in, like #sign_in.
     def finish_passkey_sign_in(passkey_token:, credential:)
       complete_sign_in("/v1/client/sign_in/passkey/verify",
-                       { passkey_token: passkey_token, credential: credential_hash(credential) }, @base_url)
+                       { passkey_token: passkey_token, credential: credential_hash(credential) }, entry_host)
     end
 
     # The request options for the user's passkey during a sign-in that
     # returned +mfa_required+ with "passkey" in its "factors".
     def start_passkey_mfa(mfa_token:)
-      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || entry_host
       post("/v1/client/sign_in/mfa/passkey", { mfa_token: mfa_token }, host)
     end
 
     # Uses the passkey as the second factor: finishes the sign-in, stores the
     # session and returns the user.
     def finish_passkey_mfa(mfa_token:, passkey_token:, credential:)
-      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+      host = @mutex.synchronize { @mfa_hosts[mfa_token] } || entry_host
       body = { mfa_token: mfa_token, passkey_token: passkey_token, credential: credential_hash(credential) }
       session = post("/v1/client/sign_in/mfa/passkey/verify", body, host)
       @mutex.synchronize { @mfa_hosts.delete(mfa_token) }
@@ -772,14 +780,14 @@ module FoxLogin
       query = { "publishable_key" => @key, "redirect_uri" => redirect_uri, "state" => state,
                 "code_challenge" => code_challenge, "code_challenge_method" => "S256" }
       query["locale"] = locale if locale && !locale.empty?
-      "#{@base_url}/hosted/#{page}?#{URI.encode_www_form(query)}"
+      page_url("#{entry_host}/hosted/#{page}?#{URI.encode_www_form(query)}")
     end
 
     # Exchanges the code a hosted page returned for a session at the region in
     # "fox_region" (+region+; left out, the entry host), like #sign_in. A
     # refused code is +invalid_grant+ (400) with <tt>details["reason"]</tt>.
     def exchange_hosted_code(code:, code_verifier:, redirect_uri:, region: nil)
-      host = region && !region.to_s.strip.empty? ? host_of(region) : @base_url
+      host = region && !region.to_s.strip.empty? ? host_of(region) : entry_host
       complete_sign_in("/v1/client/hosted/token",
                        { code: code, code_verifier: code_verifier, redirect_uri: redirect_uri }, host)
     end
@@ -815,7 +823,7 @@ module FoxLogin
       query = { "publishable_key" => @key, "redirect_uri" => redirect_uri, "session_id" => session.session_id }
       query["state"] = state if state && !state.empty?
       query["locale"] = locale if locale && !locale.empty?
-      "#{session_host}/hosted/sign-out?#{URI.encode_www_form(query)}"
+      page_url("#{session_host}/hosted/sign-out?#{URI.encode_www_form(query)}")
     end
 
     # The host of the region the signed-in user's account lives in (the
@@ -825,7 +833,71 @@ module FoxLogin
       session_host
     end
 
+    # The discovery document in use: which regions exist, their hosts and
+    # every operation's method, path and kind of server (Hash). Read on first
+    # use and kept for its max-age; the built-in hosts and paths when Fox
+    # Login could not be reached.
+    def get_discovery
+      @discovery.get
+    end
+
+    # Sends any end-user operation of the discovery document by its name
+    # (+operationId+ in the API reference), also one newer than this gem.
+    # +{name}+ placeholders of its path come from +params+ (URL-encoded);
+    # +query+ is added and +body+ sent as JSON. It goes to +region+'s host,
+    # else the signed-in account's region (with the access token as Bearer,
+    # following one 409 +wrong_region+), else the publishable key's. A
+    # Management API operation raises +wrong_server+.
+    #
+    #   fox.request("client.sessions.list")
+    def request(operation, params: {}, query: {}, body: Http::NO_BODY, region: nil)
+      op = Discovery.operation(@discovery.get, operation)
+      unless op["server"] == "region"
+        raise FoxLogin::Error.new(status: 0, code: "wrong_server",
+                                  message: "\"#{operation}\" is not an end-user API operation (server \"#{op['server']}\").",
+                                  details: { "server" => op["server"] })
+      end
+      path = Discovery.fill_path(op, params, query)
+      body = Http::NO_BODY if body.nil?
+      headers = { "x-fox-publishable-key" => @key }
+      if region && !region.to_s.strip.empty?
+        return http(op["method"], "#{host_of(region)}#{path}", headers: headers, json_body: body, typed: false)
+      end
+
+      token = get_token
+      return http(op["method"], "#{entry_host}#{path}", headers: headers, json_body: body, typed: false) unless token
+
+      at_account_host(op["method"], path, token, body, typed: false)
+    end
+
+    # The URL of an operation the browser opens (+hosted+ operations such as
+    # "hosted.sign_in" or "oauth.start"): at +region+'s host, else the
+    # signed-in account's, else the publishable key's.
+    def operation_url(operation, params: {}, query: {}, region: nil)
+      op = Discovery.operation(@discovery.get, operation)
+      path = Discovery.fill_path(op, params, query)
+      host = region && !region.to_s.strip.empty? ? host_of(region) : session_host
+      "#{host}#{path}"
+    end
+
     private
+
+    # The publishable key's region host (or +base_url+).
+    def entry_host
+      @entry_region.empty? ? @base_url : host_of(@entry_region)
+    end
+
+    # A request; a typed method's built-in path goes where the discovery
+    # document puts its operation.
+    def http(method, url, headers:, json_body: Http::NO_BODY, typed: true)
+      method, url = Discovery.relocate(@discovery.get, method, url) if typed
+      Http.request(@transport, method, url, headers: headers, json_body: json_body)
+    end
+
+    # A URL a builder made with a built-in path, with the document's path.
+    def page_url(url)
+      Discovery.relocate(@discovery.get, "GET", url)[1]
+    end
 
     # {"status" => the server's status, or +default+}.
     def status_of(result, default)
@@ -835,7 +907,7 @@ module FoxLogin
     # The host of the region a token names (+prt_tr_...+, +fit_eu_...+), or the entry host.
     def host_of_token(token, prefix)
       match = /\A(prt|fit)_([a-z]{2})_/.match(token.to_s)
-      match && match[1] == prefix ? host_of(match[2]) : @base_url
+      match && match[1] == prefix ? host_of(match[2]) : entry_host
     end
 
     # The host to retry at for a 409 +wrong_region+ answer, or nil.
@@ -875,7 +947,8 @@ module FoxLogin
     # {"status" => "signed_in", "user" => user} (and stores the session) or
     # {"status" => "mfa_required" | "mfa_setup_required", "mfa_token" => token}
     # (stores nothing).
-    def complete_sign_in(path, body, host = @base_url)
+    def complete_sign_in(path, body, host = nil)
+      host ||= entry_host
       result = post(path, body, host)
       if %w[mfa_required mfa_setup_required].include?(result["status"])
         @mutex.synchronize { @mfa_hosts[result["mfa_token"]] = host }
@@ -899,11 +972,18 @@ module FoxLogin
       {}
     end
 
-    # Host of a region: an override, the application's map, or
-    # https://<region>.auth.foxlogin.app.
+    # Host of a region: an override (+region_hosts+; +base_url+ for the
+    # publishable key's region), the discovery document, the application's
+    # map, or https://<region>.auth.foxlogin.app.
     def host_of(region)
       r = region.to_s.upcase
       return @host_overrides[r] if @host_overrides[r]
+      return @explicit_base if r == @entry_region && @explicit_base
+
+      region_entry = @discovery.get["regions"][r]
+      return region_entry["host"] if region_entry && region_entry["host"].is_a?(String) && !region_entry["host"].empty?
+      # The application's map is read from this host: it cannot name it.
+      return Discovery.builtin_region_host(r) if r == @entry_region
 
       hosts = app_regions["hosts"]
       host = hosts.is_a?(Hash) ? hosts[r] : nil
@@ -923,9 +1003,9 @@ module FoxLogin
       rescue FoxLogin::Error => e
         raise if %w[rate_limited invalid_publishable_key].include?(e.code)
 
-        return @base_url # older servers: single region
+        return entry_host # older servers: single region
       end
-      return @base_url unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
+      return entry_host unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
 
       host = @host_overrides[located["region"].upcase] || located["host"].sub(%r{/\z}, "")
       @mutex.synchronize { @email_hosts[key] = host }
@@ -944,9 +1024,9 @@ module FoxLogin
       rescue FoxLogin::Error => e
         raise if %w[rate_limited invalid_publishable_key].include?(e.code)
 
-        return @base_url
+        return entry_host
       end
-      return @base_url unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
+      return entry_host unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
 
       host = @host_overrides[located["region"].upcase] || located["host"].sub(%r{/\z}, "")
       @mutex.synchronize { @email_hosts[key] = host }
@@ -957,7 +1037,7 @@ module FoxLogin
     # +mfa_token+ in the body, sent to the host that issued it.
     def mfa_call(path, body, mfa_token = nil)
       if mfa_token
-        host = @mutex.synchronize { @mfa_hosts[mfa_token] } || @base_url
+        host = @mutex.synchronize { @mfa_hosts[mfa_token] } || entry_host
         return post(path, body.merge(mfa_token: mfa_token), host)
       end
       token = get_token
@@ -1002,15 +1082,11 @@ module FoxLogin
     # learned from 409 +wrong_region+ wins. The entry host when signed out.
     def session_host
       session = @mutex.synchronize { @session }
-      return @base_url unless session
+      return entry_host unless session
       return session.host if session.host && session.host_region
 
       region = account_region(session)
-      return session.host || @base_url unless region
-      return @host_overrides[region] if @host_overrides[region]
-      # The entry region's host is base_url (tests and self-hosting may override it).
-      return @base_url if region == @entry_region
-
+      return session.host || entry_host unless region
       host_of(region)
     end
 
@@ -1043,11 +1119,11 @@ module FoxLogin
     # A call after sign-in at the account's host (+token+ nil sends no
     # Authorization); follows one 409 +wrong_region+ and remembers the host it
     # names.
-    def at_account_host(method, path, token, body = Http::NO_BODY)
+    def at_account_host(method, path, token, body = Http::NO_BODY, typed: true)
       headers = { "x-fox-publishable-key" => @key }
       headers["authorization"] = "Bearer #{token}" if token
       begin
-        Http.request(@transport, method, "#{session_host}#{path}", headers: headers, json_body: body)
+        http(method, "#{session_host}#{path}", headers: headers, json_body: body, typed: typed)
       rescue FoxLogin::Error => e
         host = wrong_region_host(e) || raise
         region = e.details["region"].to_s.upcase
@@ -1060,7 +1136,7 @@ module FoxLogin
           end
         end
         @storage.set(@storage_key, dump_session(session)) if session
-        Http.request(@transport, method, "#{host}#{path}", headers: headers, json_body: body)
+        http(method, "#{host}#{path}", headers: headers, json_body: body, typed: typed)
       end
     end
 
@@ -1098,14 +1174,8 @@ module FoxLogin
       pair["access_token"]
     end
 
-    def post(path, body, host = @base_url)
-      Http.request(
-        @transport,
-        "POST",
-        "#{host}#{path}",
-        headers: { "x-fox-publishable-key" => @key },
-        json_body: body
-      )
+    def post(path, body, host = nil)
+      http("POST", "#{host || entry_host}#{path}", headers: { "x-fox-publishable-key" => @key }, json_body: body)
     end
 
     def save(user, token_pair, host = nil)
