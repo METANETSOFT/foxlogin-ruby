@@ -10,3 +10,4 @@ require "jwt/eddsa"
 
 require_relative "support/mock_transport"
 require_relative "support/fixtures"
+require_relative "support/fake_fox"
