@@ -420,6 +420,50 @@ end
 use FoxLoginAuth
 ```
 
+## Hosts and paths: the discovery document
+
+The gem does not hard-code where Fox Login's servers are. On first use it reads the
+deployment's discovery document, `GET /.well-known/foxlogin-configuration` (which regions
+exist, their hosts, the key sets, and the method, path and kind of server of every
+operation), and sends every call where the document says. A region or path added after this
+version was released is used without updating the gem.
+
+- **Cache.** The document is kept in memory (and, in `Client`, in the session storage) for
+  its `max-age` (5 minutes). After that the next call revalidates it with `If-None-Match`
+  before it is used; a `304` keeps the copy. `Admin` and `verify_token` share one copy per
+  process and transport.
+- **Fallback.** When Fox Login cannot be reached, or answers something that is not a usable
+  document, calls go on with the last good copy, and without one with the built-in hosts and
+  paths (today's). A failed read is retried after a minute, not on every call. Discovery
+  never fails a sign-in by itself.
+- **Host check.** A document is used only when every host in it is `https` on `foxlogin.app`
+  or a name under it. Anything else (a tampered or misconfigured document) is ignored and the
+  last good copy stays in use.
+- **Override (tests, self-hosting, staging).** `base_url:` reads the document from that host
+  and trusts that host name; `discovery_url:` reads it from another address;
+  `allowed_hosts: ["auth.example.com", "http://localhost:8081"]` lets the document name other
+  hosts. `http` is accepted only for `localhost`, `127.0.0.1` and `::1`, and only when
+  allowed this way. `region_hosts:` still pins a region's host.
+
+```ruby
+fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_...", base_url: "http://localhost:8081")
+doc = fox.get_discovery # the document in use (or the built-ins)
+
+# Any operation by its name (operationId in the API reference), also one newer than the gem:
+sessions = fox.request("client.sessions.list") # signed-in user's region
+start = fox.operation_url("oauth.start", params: { provider: "github" })
+
+admin = FoxLogin::Admin.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
+admin.request("users.sessions.revoke_all", params: { app_id: "app_...", user_id: "usr_..." })
+```
+
+`request` fills the `{name}` placeholders of the path from `params:` (URL-encoded), adds
+`query:`, sends `body:` as JSON and raises `FoxLogin::Error` like the typed methods
+(`unknown_operation`, `missing_parameter`, and `wrong_server` for an operation of the other
+kind). `FoxLogin.verify_token` uses the document too: the key sets of every region
+(`jwks_uris`) and its `issuer`; `jwks_url:`, `keys:` and `issuer:` still override them, and
+`discovery_url:` / `allowed_hosts:` work as above.
+
 ## Errors
 
 Every failure raises `FoxLogin::Error` with `status`, `code` (`invalid_credentials`,

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.0.beta.1 — 2026-12-12
+
+Pre-release for SDK contract 0.11.
+
+- Hosts and paths come from the discovery document (`GET /.well-known/foxlogin-configuration`):
+  region hosts, the management API, the key sets (`jwks_uris`), the issuer and the method, path
+  and server of every operation. A region or path added after this release is used without an
+  update. The document is cached for its `max-age` (memory; `Client` also keeps it in the
+  session storage), revalidated with `If-None-Match`, and on failure the last good copy, then
+  the built-in hosts and paths are used; a failed read is retried after 60 s. Discovery never
+  fails a sign-in by itself.
+- A document is used only if every host in it is `https` under `foxlogin.app`; otherwise it is
+  ignored and the last good copy stays. New options `discovery_url:` and `allowed_hosts:` on
+  `Client`, `Admin` and `FoxLogin.verify_token`; `base_url:` trusts its own host. `http` only
+  for `localhost`, `127.0.0.1` and `::1`, and only when allowed.
+- Calls after sign-in still go to the account's region, now with that region's host from the
+  document (a region the gem does not know works too).
+- New `request(operation, params:, query:, body:)` on `Client` and `Admin` for any operation by
+  name; `Client#operation_url`; `get_discovery` on both. Typed methods and URL builders resolve
+  through the same document. `Admin` without `base_url:` uses the document's management host.
+- `verify_token` checks `iss` against the document's issuer (new `issuer:` option overrides); an
+  unknown `kid` reads the document again at most every 30 s, then the key sets.
+
 ## 0.10.0.beta.1 — 2026-12-10
 
 Pre-release for SDK contract 0.10.
