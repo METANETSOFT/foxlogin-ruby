@@ -110,7 +110,8 @@ module FoxLogin
     end
 
     # The application's public configuration (GET /v1/client/app): name,
-    # region, which sign-in methods are on ("sign_in"), the providers and
+    # region, which sign-in methods are on ("sign_in"; <tt>"username" => true</tt> when users
+    # may sign in with their username, see #username_sign_in?), the providers and
     # the user fields the sign-up form should show ("user_fields", each
     # with mode "off" / "optional" / "required") and "regions" (hosts per
     # region and the country -> region map). Returns the parsed Hash. The
@@ -181,8 +182,45 @@ module FoxLogin
       complete_sign_in("/v1/client/sign_up/verify", { email: email, code: code }, host_for_email(email))
     end
 
-    def sign_in(email:, password:)
-      complete_sign_in("/v1/client/sign_in", { email: email, password: password }, host_for_email(email))
+    # Signs in with a password. Pass +identifier:+ (the email, or the username where the
+    # application's <tt>sign_in.username</tt> is on; sent as +identifier+) or +email:+ (sent as
+    # +email+, as before). A wrong or unknown username answers like a wrong password
+    # (+401 invalid_credentials+). Returns {"status" => "signed_in", "user"} or
+    # "mfa_required" / "mfa_setup_required" with an +mfa_token+.
+    #
+    #   fox.sign_in(identifier: "ece", password: password)
+    #   fox.sign_in(email: "ece@anka.com.tr", password: password)
+    def sign_in(password:, email: nil, identifier: nil)
+      if email.nil? == identifier.nil?
+        raise FoxLogin::Error.new(status: 0, code: "invalid_field", message: "Give the email or an identifier, not both.",
+                                  details: { "field" => "identifier" })
+      end
+      return complete_sign_in("/v1/client/sign_in", { email: email, password: password }, host_for_email(email)) if email
+
+      complete_sign_in("/v1/client/sign_in", { identifier: identifier, password: password }, host_for_identifier(identifier))
+    end
+
+    # The region of the user with this email, phone number or username (pass exactly one):
+    # {"region" => "TR", "host" => "https://tr.auth.foxlogin.app"}. Fox Login answers without
+    # telling whether the user exists. The sign-in methods locate by themselves; this is for
+    # apps that want the region first.
+    def locate(email: nil, phone: nil, username: nil)
+      given = { email: email, phone: phone, username: username }.compact
+      unless given.size == 1
+        raise FoxLogin::Error.new(status: 0, code: "invalid_field", message: "Give one of email, phone or username.",
+                                  details: { "field" => "username" })
+      end
+
+      post("/v1/client/locate", given)
+    end
+
+    # Is username sign-in on (<tt>sign_in.username</tt> of #get_app_config)? false when the
+    # configuration cannot be read.
+    def username_sign_in?
+      config = get_app_config
+      config.is_a?(Hash) && config["sign_in"].is_a?(Hash) && config["sign_in"]["username"] == true
+    rescue FoxLogin::Error
+      false
     end
 
     # Second step when a sign-in-shaped call returned mfa_required: a TOTP,
@@ -1004,6 +1042,30 @@ module FoxLogin
         raise if %w[rate_limited invalid_publishable_key].include?(e.code)
 
         return entry_host # older servers: single region
+      end
+      return entry_host unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
+
+      host = @host_overrides[located["region"].upcase] || located["host"].sub(%r{/\z}, "")
+      @mutex.synchronize { @email_hosts[key] = host }
+      host
+    end
+
+    # The region host for a sign-in +identifier+: an email (has an "@") is located by email; a
+    # username is located by username when the application's <tt>sign_in.username</tt> is on,
+    # else by email like before. Cached per identifier.
+    def host_for_identifier(identifier)
+      return host_for_email(identifier) if identifier.to_s.include?("@") || !username_sign_in?
+
+      key = "username:#{identifier.to_s.strip.downcase}"
+      known = @mutex.synchronize { @email_hosts[key] }
+      return known if known
+
+      begin
+        located = post("/v1/client/locate", { username: identifier })
+      rescue FoxLogin::Error => e
+        raise if %w[rate_limited invalid_publishable_key].include?(e.code)
+
+        return entry_host
       end
       return entry_host unless located.is_a?(Hash) && located["region"].is_a?(String) && located["host"].is_a?(String)
 

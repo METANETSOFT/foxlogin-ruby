@@ -9,8 +9,12 @@ gem install foxlogin
 gem "foxlogin"
 ```
 
-Pre-release 0.10.0.beta.1 (SDK contract 0.10): `gem install foxlogin --pre`, or
-`gem "foxlogin", "0.10.0.beta.1"`.
+Pre-release 0.11.0.beta.2 (SDK contract 0.11): `gem install foxlogin --pre`, or
+`gem "foxlogin", "0.11.0.beta.2"`.
+
+An AI agent can start without a key: the MCP server at `https://api.foxlogin.app/mcp` has the
+tool `create_account`, which opens an organization; a person takes it over later through
+`admin.organization.claim_link` (see below).
 
 Ruby 3.0+. Uses `net/http` (stdlib) with an injectable transport, the `ed25519` gem for EdDSA
 token verification and Ruby's `openssl` for ML-DSA-44 (see below).
@@ -41,6 +45,20 @@ token = fox.get_token
 
 fox.sign_out
 ```
+
+### Sign in with a username (SDK contract 0.11)
+
+When the application turns on username sign-in (`sign_in.username`, which needs the `username`
+user field), pass what the user typed as `identifier:`. A username is located by username, an
+email by email; `email:` keeps working:
+
+```ruby
+fox.username_sign_in?                                  # get_app_config["sign_in"]["username"]
+result = fox.sign_in(identifier: "ece", password: password) # or "ece@anka.com.tr"
+fox.locate(username: "ece")                            # => {"region" => "TR", "host" => "https://tr.auth.foxlogin.app"}
+```
+
+A wrong or unknown username fails like a wrong password (`invalid_credentials`, 401).
 
 Passwordless sign-in and password reset return the same
 `{"status" => "signed_in" | "mfa_required" | "mfa_setup_required"}` shape:
@@ -362,6 +380,20 @@ hour (an unknown `kid` refetches it at most every 30 s). A failing JWKS endpoint
   with `invalid_token` ("ML-DSA-44 is not available in this Ruby ..."); it is never accepted
   unchecked.
 
+### Verify on Fox Login's side (SDK contract 0.11)
+
+`FoxLogin.verify_token` checks tokens locally and stays the default. Where a platform cannot
+check an algorithm itself, the server can ask Fox Login (scope `users:read`):
+
+```ruby
+r = admin.tokens.verify("app_...", bearer_token) # {"valid" => true, "alg" => "ML-DSA-44", "claims" => {...}}
+# an invalid token raises FoxLogin::Error (401)
+```
+
+Server only: a request with an `Origin` or `Sec-Fetch-Site` header is refused
+(`secret_key_in_browser`, 403), so never call it from a browser or an app. Like local
+verification, it does not check whether the session was revoked.
+
 ### Require a recent sign-in
 
 Claims carry `amr`, `auth_time`, `mfa`, `mfa_time`, `email` and `email_verified` when the token
@@ -375,7 +407,7 @@ FoxLogin.require_fresh_auth(claims, mfa: true, mfa_max_age: 300)  # fresh 2FA
 # return it to the client, which calls fox.step_up and tries again.
 ```
 
-### Users, invitations and providers
+### Applications, users, invitations and providers
 
 ```ruby
 admin.users.batch("app_...", %w[usr_eu_1 usr_tr_2]) # data, not_found, regions_unavailable, partial
@@ -389,6 +421,11 @@ admin.invitations.bulk("app_...", emails: [...], country: "TR")    # per-address
 admin.invitations.list("app_...", status: "pending", limit: 50)    # next_cursor, counts
 admin.invitations.resend("app_...", inv["id"])
 admin.invitations.revoke("app_...", inv["id"])
+
+org.applications.create(name: "Anka Market", region: "TR", token_alg: "ML-DSA-44") # default "EdDSA"
+admin.applications.update("app_...", sign_in: { username: true }) # 400 username_field_off without the username field
+org.organization.claim_link # {"claim_url" => ...} for an organization an AI agent opened over MCP;
+                            # 409 already_claimed, 404 not_agent_account
 
 admin.providers.list("app_...") # google, microsoft, github, apple; secrets are never returned
 admin.providers.update("app_...", "github", enabled: true, mode: "custom", # "platform" is Google only
@@ -468,7 +505,8 @@ kind). `FoxLogin.verify_token` uses the document too: the key sets of every regi
 
 Every failure raises `FoxLogin::Error` with `status`, `code` (`invalid_credentials`,
 `invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
-`wrong_application`, `jwks_fetch_failed`, `step_up_required`, ...), `message`, `retryable` and `retry_after` (seconds).
+`wrong_application`, `jwks_fetch_failed`, `step_up_required`, `username_field_off`,
+`secret_key_in_browser`, `already_claimed`, `not_agent_account`, ...), `message`, `retryable` and `retry_after` (seconds).
 
 ## Other languages
 

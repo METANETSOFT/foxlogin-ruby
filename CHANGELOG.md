@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.0.beta.2 — 2026-12-13
+
+SDK contract 0.11, the rest of it.
+
+- `Client#sign_in(identifier:, password:)` sends `{identifier, password}`: the email, or the
+  username where the application's `sign_in.username` is on. An identifier without `@` is
+  located by username when that is on. `sign_in(email:, password:)` keeps sending `email`.
+- `Client#locate(email:/phone:/username:)` (`POST /v1/client/locate`) and
+  `Client#username_sign_in?` (`sign_in.username` of `get_app_config`).
+- `Admin#tokens.verify(app_id, token)` (`POST /v1/applications/{app_id}/tokens/verify`): server
+  only, never from a browser or app; local `FoxLogin.verify_token` stays the default.
+- `applications.create(..., token_alg:)` (`EdDSA` or `ML-DSA-44`, sent only when given),
+  `applications.update(app_id, **fields)` (`PATCH`, e.g. `sign_in: { username: true }`) and
+  `Admin#organization.claim_link` (`POST /v1/claim-link`).
+- New error codes pass through as `FoxLogin::Error#code`: `required_after_users`,
+  `username_field_off`, `secret_key_in_browser`, `already_claimed`, `not_agent_account`,
+  `claim_not_found`, `agent_sign_ups_closed`.
+- README: an AI agent can start with the MCP server at `https://api.foxlogin.app/mcp`
+  (`create_account`, no key).
+
 ## 0.11.0.beta.1 — 2026-12-12
 
 Pre-release for SDK contract 0.11.

@@ -16,7 +16,7 @@ module FoxLogin
   #   app = org.applications.create(name: "Anka Market", region: "TR")
   #   app["token_alg"] # "EdDSA" or "ML-DSA-44": pass it to FoxLogin.verify_token(algorithm:)
   class Admin
-    attr_reader :applications, :users, :invitations, :providers
+    attr_reader :applications, :users, :invitations, :providers, :tokens, :organization
 
     # @raise [FoxLogin::Error] code +invalid_api_key+ when the key starts with neither +sk_+ nor +fk_+
     #
@@ -43,6 +43,8 @@ module FoxLogin
       @users = Users.new(self)
       @invitations = Invitations.new(self)
       @providers = Providers.new(self)
+      @tokens = Tokens.new(self)
+      @organization = Organization.new(self)
     end
 
     # @api private
@@ -94,18 +96,28 @@ module FoxLogin
         @admin = admin
       end
 
-      def create(name:, region:, sector: nil, user_countries: nil, country_restriction: nil)
-        @admin.call(
-          "POST",
-          "/applications",
-          {
-            name: name,
-            region: region,
-            sector: sector,
-            user_countries: user_countries || [],
-            country_restriction: country_restriction
-          }
-        )
+      # Creates an application (organization key only). +token_alg+ is the algorithm its
+      # session tokens are signed with: "EdDSA" (the default) or "ML-DSA-44"; sent only when given.
+      def create(name:, region:, sector: nil, user_countries: nil, country_restriction: nil, token_alg: nil)
+        body = {
+          name: name,
+          region: region,
+          sector: sector,
+          user_countries: user_countries || [],
+          country_restriction: country_restriction
+        }
+        body[:token_alg] = token_alg if token_alg
+        @admin.call("POST", "/applications", body)
+      end
+
+      # Changes an application's settings (<tt>PATCH /v1/applications/{app_id}</tt>); only
+      # what you pass is sent. +sign_in: { username: true }+ lets users sign in with their
+      # username as well as their email; it needs the +username+ user field on
+      # (+400 username_field_off+ otherwise).
+      #
+      #   admin.applications.update("app_...", sign_in: { username: true })
+      def update(app_id, **fields)
+        @admin.call("PATCH", Admin.app_path(app_id), fields)
       end
 
       def list
@@ -232,6 +244,39 @@ module FoxLogin
         out[:expires_in_days] = expires_in_days if expires_in_days
         out[:inviter_name] = inviter_name if inviter_name
         out
+      end
+    end
+
+    # Checks a session token on Fox Login's side. Server only: never call it from a browser or
+    # an app (a request carrying +Origin+ or +Sec-Fetch-Site+ is refused with
+    # +403 secret_key_in_browser+). A fallback for a platform that cannot check an algorithm
+    # itself; FoxLogin.verify_token (local, no request) stays the default. Like local
+    # verification it does not check whether the session was revoked.
+    class Tokens
+      def initialize(admin)
+        @admin = admin
+      end
+
+      # Returns {"valid" => true, "alg", "claims"}; an invalid token raises FoxLogin::Error
+      # (status 401). Needs the +users:read+ scope.
+      #
+      #   result = admin.tokens.verify("app_...", bearer_token)
+      #   result["claims"]["sub"] # => "usr_eu_..."
+      def verify(app_id, token)
+        @admin.call("POST", Admin.app_path(app_id, "/tokens/verify"), { token: token })
+      end
+    end
+
+    # The organization of the key (organization API key only).
+    class Organization
+      def initialize(admin)
+        @admin = admin
+      end
+
+      # For an organization an AI agent opened over MCP: a link a person opens to take it
+      # over. Returns {"claim_url"}; +409 already_claimed+, +404 not_agent_account+.
+      def claim_link
+        @admin.call("POST", "/claim-link")
       end
     end
 
