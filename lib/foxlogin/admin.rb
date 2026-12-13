@@ -22,7 +22,8 @@ module FoxLogin
     #
     # Hosts and paths come from the discovery document (FoxLogin::Discovery). +base_url:+ pins the
     # Management API host (and reads the document there), +discovery_url:+ reads it elsewhere,
-    # +allowed_hosts:+ lets it name hosts outside foxlogin.app.
+    # +allowed_hosts:+ lets it name hosts outside foxlogin.app. Without +base_url:+ and
+    # +discovery_url:+ the +FOXLOGIN_BASE_URL+ environment variable is the base.
     def initialize(api_key: nil, secret_key: nil, base_url: nil, transport: nil, discovery_url: nil, allowed_hosts: nil)
       key = secret_key.nil? ? api_key : secret_key
       unless key.to_s.start_with?("sk_", "fk_")
@@ -34,10 +35,13 @@ module FoxLogin
       end
 
       @key = key
-      @base = base_url.nil? || base_url.to_s.empty? ? nil : base_url.to_s.sub(%r{/+\z}, "")
+      # Explicit base_url wins; then FOXLOGIN_BASE_URL (unless discovery_url is given).
+      base = base_url.to_s.strip.empty? ? nil : base_url.to_s
+      base ||= Discovery.env_base_url if discovery_url.to_s.strip.empty?
+      @base = base&.sub(%r{/+\z}, "")
       @transport = transport || NetHttpTransport.new
       @discovery = Discovery.shared(discovery_url || @base || Discovery::DEFAULT_BASE_URL,
-                                    HostPolicy.new([base_url, discovery_url], allowed_hosts || []),
+                                    HostPolicy.new([@base, discovery_url], allowed_hosts || []),
                                     transport || Discovery.default_transport)
       @applications = Applications.new(self)
       @users = Users.new(self)

@@ -46,7 +46,8 @@ module FoxLogin
     # "http://localhost:8082"}</tt> (tests, self-hosting).
     #
     # Hosts and paths come from the discovery document (#get_discovery), read
-    # from +discovery_url+, else +base_url+, else the publishable key's region
+    # from +discovery_url+, else +base_url+, else the +FOXLOGIN_BASE_URL+
+    # environment variable (the deployment root), else the publishable key's region
     # host. +allowed_hosts+ (<tt>["auth.example.com", "http://localhost:8081"]</tt>)
     # lets it name hosts outside foxlogin.app.
     def initialize(publishable_key:, base_url: nil, storage: nil, transport: nil, region_hosts: nil,
@@ -64,7 +65,11 @@ module FoxLogin
       @mfa_hosts = {}
       @storage = storage || MemoryStorage.new
       @transport = transport || NetHttpTransport.new
-      @discovery = Discovery.new(discovery_url || @base_url, HostPolicy.new([base_url, discovery_url], allowed_hosts || []),
+      # FOXLOGIN_BASE_URL names the deployment root, where the document is read; region hosts
+      # then come from the document (it is not the entry region host). Explicit options win.
+      env = base_url.to_s.strip.empty? && discovery_url.to_s.strip.empty? ? Discovery.env_base_url : nil
+      @discovery = Discovery.new(discovery_url || env || @base_url,
+                                 HostPolicy.new([base_url, discovery_url, env], allowed_hosts || []),
                                  transport || Discovery.default_transport, store: @storage)
       @storage_key = "foxlogin:#{publishable_key[0, 24]}"
 

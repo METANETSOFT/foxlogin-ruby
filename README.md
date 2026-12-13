@@ -476,6 +476,12 @@ version was released is used without updating the gem.
 - **Host check.** A document is used only when every host in it is `https` on `foxlogin.app`
   or a name under it. Anything else (a tampered or misconfigured document) is ignored and the
   last good copy stays in use.
+- **`FOXLOGIN_BASE_URL` (staging, self-hosting).** Set this environment variable to the
+  deployment root, e.g. `FOXLOGIN_BASE_URL=https://api-staging.foxlogin.app`, and every client
+  (`FoxLogin::Client`, `FoxLogin::Admin`, `FoxLogin.verify_token`) reads the discovery document
+  there and uses its region hosts, Management API and key sets, with no code change. The value
+  is trimmed, an empty value is ignored and trailing `/` are removed; its host is trusted by the
+  host check. An explicit `base_url:` or `discovery_url:` option wins over the variable.
 - **Override (tests, self-hosting, staging).** `base_url:` reads the document from that host
   and trusts that host name; `discovery_url:` reads it from another address;
   `allowed_hosts: ["auth.example.com", "http://localhost:8081"]` lets the document name other

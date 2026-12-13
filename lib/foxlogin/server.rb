@@ -34,7 +34,8 @@ module FoxLogin
     # Without +keys:+ or +jwks_url:+ the keys come from the discovery document (FoxLogin::Discovery):
     # the key set of every region it lists (+jwks_uris+), and the issuer is the document's
     # (+issuer:+ overrides it). An unknown kid reads the document again at most every 30 seconds,
-    # so a key of a region added later is found. +discovery_url:+ reads the document elsewhere,
+    # so a key of a region added later is found. +discovery_url:+ reads the document elsewhere
+    # (default: the +FOXLOGIN_BASE_URL+ environment variable, else https://api.foxlogin.app),
     # +allowed_hosts:+ lets it name hosts outside foxlogin.app.
     #
     # Each value of the +labels+ claim is a String or an Array of Strings.
@@ -204,8 +205,10 @@ module FoxLogin
       return [injected_key(keys, kid), issuer || ISSUER] if keys
       return [@jwks_cache.key_for(jwks_url, kid, transport || @default_transport), issuer || ISSUER] if jwks_url
 
-      discovery = Discovery.shared(discovery_url || Discovery::DEFAULT_BASE_URL,
-                                   HostPolicy.new([discovery_url], allowed_hosts || []),
+      # Explicit discovery_url wins; then FOXLOGIN_BASE_URL; then the built-in host.
+      env = discovery_url.to_s.strip.empty? ? Discovery.env_base_url : nil
+      discovery = Discovery.shared(discovery_url || env || Discovery::DEFAULT_BASE_URL,
+                                   HostPolicy.new([discovery_url, env], allowed_hosts || []),
                                    transport || Discovery.default_transport)
       doc = discovery.get
       key = key_in(doc["jwks_uris"], kid, transport || @default_transport)

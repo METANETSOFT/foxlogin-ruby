@@ -92,6 +92,16 @@ module FoxLogin
   class Discovery
     PATH = "/.well-known/foxlogin-configuration"
     DEFAULT_BASE_URL = "https://api.foxlogin.app"
+    # The environment variable that names the deployment's root (e.g. staging), where the
+    # document is served. Precedence: explicit +base_url:+ / +discovery_url:+ > this > built-in.
+    BASE_URL_ENV = "FOXLOGIN_BASE_URL"
+
+    # +FOXLOGIN_BASE_URL+ from the environment, trimmed and without trailing slashes; +nil+ when
+    # unset or empty. It names the deployment root (<tt>https://api-staging.foxlogin.app</tt>).
+    def self.env_base_url(env = ENV)
+      value = env[BASE_URL_ENV].to_s.strip
+      value.empty? ? nil : value.sub(%r{/+\z}, "")
+    end
     DEFAULT_MAX_AGE = 300
     # A failed read is not repeated for this long (not in the spec).
     RETRY_AFTER_FAILURE = 60
