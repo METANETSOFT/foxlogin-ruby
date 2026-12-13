@@ -193,6 +193,10 @@ module FoxLogin
       "users.get" => { "method" => "GET", "path" => "/v1/applications/{app_id}/users/{user_id}", "server" => "management" },
       "users.passkeys.delete" => { "method" => "DELETE", "path" => "/v1/applications/{app_id}/users/{user_id}/passkeys/{passkey_id}", "server" => "management" },
       "users.passkeys.list" => { "method" => "GET", "path" => "/v1/applications/{app_id}/users/{user_id}/passkeys", "server" => "management" },
+      "users.list" => { "method" => "GET", "path" => "/v1/applications/{app_id}/users", "server" => "management" },
+      "users.search" => { "method" => "POST", "path" => "/v1/applications/{app_id}/users/search", "server" => "management" },
+      "users.update" => { "method" => "PATCH", "path" => "/v1/applications/{app_id}/users/{user_id}", "server" => "management" },
+      "users.labels.set" => { "method" => "PUT", "path" => "/v1/applications/{app_id}/users/{user_id}/labels", "server" => "management" },
     }.each_value(&:freeze).freeze
 
     attr_reader :url

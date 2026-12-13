@@ -59,10 +59,16 @@ module FoxLogin
     #
     # Each value of the +labels+ claim is a String or an Array of Strings.
     #
+    # A token with a non-empty +req+ claim belongs to a sign-in that still has requirements
+    # (missing data, an unverified identifier): it is never a signed-in user and raises
+    # +requirements_pending+ (403, FoxLogin::Error#requirements).
+    #
     # Returns the claims Hash (+sub+, +rgn+, +app+, +sid+, +labels+, and +amr+, +auth_time+,
-    # +mfa+, +mfa_time+, +email+, +email_verified+ when the token has them), or raises
-    # FoxLogin::Error with code +invalid_token+, +wrong_application+, +jwks_fetch_failed+ or
-    # +invalid_option+ (an unknown +algorithm:+, status 0).
+    # +mfa+, +mfa_time+, +email+, +email_verified+, +phone_number+, +phone_number_verified+,
+    # +preferred_username+ when the token has them; +email+ is absent for a user without one),
+    # or raises FoxLogin::Error with code +invalid_token+, +wrong_application+,
+    # +requirements_pending+, +jwks_fetch_failed+ or +invalid_option+ (an unknown
+    # +algorithm:+, status 0).
     def verify_token(token, jwks_url: nil, application_id: nil, keys: nil, transport: nil, algorithm: nil,
                      issuer: nil, discovery_url: nil, allowed_hosts: nil)
       if algorithm && !ALGORITHMS.include?(algorithm)
@@ -95,6 +101,7 @@ module FoxLogin
 
       claims = decode_object(parts[1], "payload")
       check_registered_claims(claims, expected_issuer)
+      check_requirements(claims)
 
       if application_id && claims["app"] != application_id
         raise FoxLogin::Error.new(status: 401, code: "wrong_application", message: "The token belongs to another application.")
@@ -147,6 +154,20 @@ module FoxLogin
         rescue StandardError
           false
         end
+    end
+
+    # Raises +requirements_pending+ (403) for claims with a non-empty +req+ claim (a restricted
+    # token of a sign-in that still has requirements).
+    # @api private
+    def check_requirements(claims)
+      req = claims.is_a?(Hash) ? claims["req"] : nil
+      list = req.is_a?(Array) ? req : [req]
+      list = list.reject { |r| r.nil? || r.to_s.empty? }
+      return if list.empty?
+
+      raise FoxLogin::Error.new(status: 403, code: "requirements_pending",
+                                message: "This sign-in still has requirements to meet; the token is not a signed-in user.",
+                                details: { "requirements" => list.map(&:to_s) })
     end
 
     # @api private

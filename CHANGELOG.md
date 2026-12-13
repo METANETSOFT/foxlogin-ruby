@@ -2,6 +2,82 @@
 
 ## Unreleased
 
+### Flexible sign-in identifiers
+
+Users sign in with an email, a phone number (E.164) or a username; email may be missing.
+
+- Users: `"email"` may be `nil`; new `"phone"`, `"phone_verified"`, `"username"` and
+  `"identifiers"` (`{"id", "kind", "value", "verified", "verified_at", "primary", "source",
+  "state"}`); management users may also carry `"frozen"` and `"identifier_change"`. Token claims:
+  `email` / `email_verified` are absent for a user without email; new optional
+  `phone_number`, `phone_number_verified`, `preferred_username`.
+- `sign_up(country:, email:, phone:, username:, password:, ...)`: any identifier, at least one;
+  `password:` is optional. With an email or a phone it answers
+  `{"status" => "verification_sent", "channel" => "email" | "phone"}`; with only a username it
+  signs in at once (a sign-in outcome). `verify_sign_up`, `start_sign_up`,
+  `check_sign_up_code` and `complete_sign_up` take `email:`, `phone:` or `identifier:`
+  (`complete_sign_up(username:, country:)` for a username-only account).
+- `sign_up_as_guest(country:)` (`POST /v1/client/sign_up/guest`; `403 guest_disabled`).
+- `send_sign_in_code(identifier:)` / `verify_sign_in_code(identifier:, code:)` (alias of
+  `sign_in_with_code`; `POST /v1/client/sign_in/code[/verify]`), `start_password_reset(identifier:)`,
+  `confirm_password_reset(identifier:, ...)`, `locate(identifier:)`. Every `email:` form keeps
+  working. A sign-in `identifier:` is located by the sign-in box rule (email, `+` phone, else
+  `identifier` on servers with identifiers).
+- Requirements: a sign-in outcome `{"status" => "requirements", "requirements", "details"
+  ({"fields", "identifiers", "verify"}), "requirements_token", "expires_in", "user"}` when the
+  user still owes data, a verification or 2FA setup. No session is stored;
+  `pending_requirements`, `requirements_token`, `state[:status] == :requirements`;
+  `get_profile` / `update_profile` and the identifier calls work with the restricted token;
+  `complete_requirements` (`POST /v1/client/requirements/complete`) gives the session.
+- `identifier_settings` (the `identifiers` block of `GET /v1/client/app`).
+- `require "foxlogin/frontend/identifiers"` (`FoxLogin::Frontend::Identifiers`, also methods
+  of `FoxLogin::Client`): `list_identifiers`, `start_identifier_change`, `submit_old_code`,
+  `passkey_options_for_change`, `submit_factor`, `confirm_identifier_change`,
+  `resend_identifier_change_code`, `cancel_identifier_change`, `make_identifier_primary`,
+  `dispute_identifier_change`, `restore_identifier_dispute`.
+- `FoxLogin::ErrorCodes` constants and `FoxLogin::Error#requirements` / `#factors`:
+  `strong_factor_required`, `link_stale`, `requirements_pending`, `identifier_taken`,
+  `identifier_change_required`, `last_identifier`, `required_identifier`,
+  `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`, `missing_identifier`,
+  `plan_limit`, `custom_field_not_deletable`, `invalid_phone`, `invalid_username`.
+- Server: `users.create(app_id, country:, email:, phone:, username:, email_verified:,
+  phone_verified:, profile:, ...)`; `users.update`, `users.list` (filters such as
+  `email_verified: false`, `phone_verified: false`), `users.search`, `users.set_labels`;
+  `users.identifiers`, `add_identifier`, `update_identifier`, `delete_identifier`, `unfreeze`
+  (`202 {"status" => "approval_requested", "request"}` for Support-role keys);
+  `links.verify(token, expect_email:, expect_user_id:)` (`POST /v1/links/verify`, `410
+  link_stale`). README recipe "Let users choose a label".
+
+### Breaking changes
+
+- `FoxLogin.verify_token` raises `requirements_pending` (403) for a token with a non-empty `req`
+  claim (a sign-in that still has requirements), and so does `tokens.verify` when the answer's
+  claims carry `req`. Such a token was accepted before.
+- A sign-in can answer `"status" => "requirements"` (no session is stored); code that treats
+  every non-MFA answer as signed in must check the status. `verify_mfa`, `finish_passkey_mfa`
+  and the setup step that signs in raise `requirements_pending` in that case instead of
+  returning the user. A refresh that answers requirements ends the full session
+  (`get_token` returns `nil`, `state[:status] == :requirements`).
+- `sign_up` and `start_sign_up` no longer require `email:` (one of `email:`, `phone:`,
+  `username:`); `sign_up`'s `password:` is optional and no longer sent when `nil`. Without any
+  identifier they raise `missing_identifier` (status 0); a malformed `phone:` raises
+  `invalid_phone`, a malformed `username:` `invalid_username`.
+- `verify_sign_up`, `check_sign_up_code`, `complete_sign_up`, `send_sign_in_code`,
+  `sign_in_with_code`, `start_password_reset` and `confirm_password_reset` take `email:` as an
+  optional keyword (one of `email:` / `identifier:` / `phone:` is required, `invalid_field`
+  otherwise); positional use was never supported, keyword calls with `email:` are unchanged.
+- `send_sign_in_code` returns `{"status" => ...}` only (it returned the raw answer).
+- `users.create` takes `email:` as optional and sends only the arguments given
+  (`email_verified` is no longer sent as `false` by default); it raises `missing_identifier`
+  without email, phone or username.
+- `get_app_config` no longer has `label_groups` (the server removed it) and users cannot pick
+  labels at sign-up (`400 labels_not_allowed`); set labels from your backend with
+  `users.set_labels`. `update_profile` and `users.update` answer `409
+  identifier_change_required` for email, phone or username: use the identifier calls.
+- `locate`'s argument error names `identifier` in `details["field"]` (was `username`).
+
+### Entry points
+
 - Frontend and server entry points. `require "foxlogin/frontend"` gives `FoxLogin::Frontend`,
   the core end-user client (sign-up, password and email-code sign-in, password reset,
   `verify_mfa`, tokens, profile, sessions, sign-out). Social sign-in, magic links, passkeys,

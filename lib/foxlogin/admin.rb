@@ -24,7 +24,7 @@ module FoxLogin
   #   app = org.applications.create(name: "Anka Market", region: "TR")
   #   app["token_alg"] # "EdDSA" or "ML-DSA-44": pass it to FoxLogin.verify_token(algorithm:)
   class Server
-    attr_reader :applications, :users, :invitations, :providers, :tokens, :organization
+    attr_reader :applications, :users, :invitations, :providers, :tokens, :organization, :links
 
     # @raise [FoxLogin::Error] code +invalid_api_key+ when the key starts with neither +sk_+ nor +fk_+
     #
@@ -57,6 +57,7 @@ module FoxLogin
       @providers = Providers.new(self)
       @tokens = Tokens.new(self)
       @organization = Organization.new(self)
+      @links = Links.new(self)
     end
 
     # @api private
@@ -146,21 +147,103 @@ module FoxLogin
         @admin = admin
       end
 
-      # Creates a user. +labels+ is a Hash; each value is a String or an Array of Strings
-      # (<tt>{ "store" => "kadikoy", "roles" => %w[owner staff] }</tt>).
-      def create(app_id, email:, country:, name: nil, labels: nil, password: nil, email_verified: false)
-        @admin.call(
-          "POST",
-          "/applications/#{URI.encode_www_form_component(app_id)}/users",
-          {
-            email: email,
-            country: country,
-            name: name,
-            labels: labels || {},
-            password: password,
-            email_verified: email_verified
-          }
-        )
+      # Creates a user with at least one identifier: +email:+, +phone:+ (international format)
+      # and/or +username:+ (+missing_identifier+, status 0, nothing sent, without any).
+      # Owner-set values start unverified unless +email_verified:+ / +phone_verified:+ is true.
+      # +labels+ is a Hash; each value is a String or an Array of Strings
+      # (<tt>{ "store" => "kadikoy", "roles" => %w[owner staff] }</tt>). Only what you pass is
+      # sent (+labels+ always, +{}+ by default).
+      #
+      #   admin.users.create("app_...", phone: "+905321234567", country: "TR", phone_verified: true)
+      def create(app_id, country:, email: nil, phone: nil, username: nil, name: nil, labels: nil, password: nil,
+                 email_verified: nil, phone_verified: nil, profile: nil)
+        if [email, phone, username].all? { |v| v.nil? || v.to_s.strip.empty? }
+          raise FoxLogin::Error.new(status: 0, code: "missing_identifier",
+                                    message: "Give at least one of email, phone or username.",
+                                    details: { "identifiers" => %w[email phone username] })
+        end
+
+        body = { country: country, labels: labels || {} }
+        { email: email, phone: phone, username: username, name: name, password: password, profile: profile,
+          email_verified: email_verified, phone_verified: phone_verified }.each do |key, value|
+          body[key] = value unless value.nil?
+        end
+        @admin.call("POST", "/applications/#{URI.encode_www_form_component(app_id)}/users", body)
+      end
+
+      # Changes a user's name or profile values (<tt>PATCH …/users/{user_id}</tt>); only what
+      # you pass is sent, +nil+ removes a value. Email, phone and username are not changed here
+      # (+409 identifier_change_required+): use #add_identifier, #update_identifier and
+      # #delete_identifier.
+      #
+      #   admin.users.update("app_...", "usr_tr_...", name: "Ayşe", profile: { "plan" => "pro" })
+      def update(app_id, user_id, **fields)
+        @admin.call("PATCH", user_path(app_id, user_id), fields)
+      end
+
+      # Users of the application from every region, filtered by the query parameters of
+      # <tt>GET …/users</tt> (+q+, +email+, +status+, +label+, +region+, +country+, +mfa+,
+      # +email_verified+, +phone_verified+, +active_since+, +created_since+, +sort+, +count+,
+      # +limit+, +cursor+). Returns {"data", "has_more", "next_cursor", "partial",
+      # "regions_unavailable"}.
+      #
+      #   admin.users.list("app_...", email_verified: false) # who has not verified their email
+      #   admin.users.list("app_...", phone_verified: false, limit: 100)
+      def list(app_id, **filters)
+        query = filters.reject { |_, v| v.nil? || v.to_s.empty? }.flat_map do |k, v|
+          Array(v).map { |item| [k.to_s, item.to_s] }
+        end
+        path = Server.app_path(app_id, "/users")
+        path += "?#{URI.encode_www_form(query)}" unless query.empty?
+        @admin.call("GET", path)
+      end
+
+      # Finds users with a +filter+ (<tt>POST …/users/search</tt>): every condition must match,
+      # alternatives go in +any+; <tt>{ "email_verified" => false }</tt> and
+      # <tt>{ "phone_verified" => false }</tt> find unverified users. +options+ are +fields+,
+      # +sort+, +limit+, +cursor+.
+      def search(app_id, filter: {}, **options)
+        @admin.call("POST", Server.app_path(app_id, "/users/search"), { filter: filter }.merge(options))
+      end
+
+      # Replaces all of the user's labels (<tt>PUT …/users/{user_id}/labels</tt>; +{}+ removes
+      # them) and returns them. Users cannot pick labels themselves: show the choices in your
+      # app and call this from your backend.
+      #
+      #   admin.users.set_labels("app_...", "usr_tr_...", { "plan" => "pro", "roles" => %w[owner] })
+      def set_labels(app_id, user_id, labels)
+        @admin.call("PUT", user_path(app_id, user_id, "/labels"), labels || {})
+      end
+
+      # The user's sign-in identifiers: {"data" => [{"id", "kind", "value", "verified",
+      # "verified_at", "primary", "source", "state"}]} (as the server answers).
+      def identifiers(app_id, user_id)
+        @admin.call("GET", user_path(app_id, user_id, "/identifiers"))
+      end
+
+      # Adds an identifier (+kind+ "email", "phone" or "username"). It starts unverified
+      # (source +owner+) and the user's channels are told. Extra +fields+ (e.g. +primary+) are
+      # sent as given. A Support-role key may get +202+
+      # {"status" => "approval_requested", "request"} instead: an owner or admin approves it.
+      def add_identifier(app_id, user_id, kind:, value:, **fields)
+        @admin.call("POST", user_path(app_id, user_id, "/identifiers"), { kind: kind, value: value }.merge(fields))
+      end
+
+      # Changes an identifier (+value+, +primary+...; only what you pass). May answer
+      # {"status" => "approval_requested", "request"} like #add_identifier.
+      def update_identifier(app_id, user_id, identifier_id, **fields)
+        @admin.call("PATCH", identifier_path(app_id, user_id, identifier_id), fields)
+      end
+
+      # Deletes an identifier: nil, or {"status" => "approval_requested", "request"}.
+      # +409 last_identifier+ / +required_identifier+ when it may not go.
+      def delete_identifier(app_id, user_id, identifier_id)
+        @admin.call("DELETE", identifier_path(app_id, user_id, identifier_id))
+      end
+
+      # Unfreezes the identifiers of a user a dispute froze (+423 identifiers_frozen+ before).
+      def unfreeze(app_id, user_id)
+        @admin.call("POST", user_path(app_id, user_id, "/unfreeze"))
       end
 
       def get(app_id, user_id)
@@ -182,6 +265,16 @@ module FoxLogin
       def passkeys(app_id, user_id)
         @admin.call("GET", Server.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys"))
       end
+
+      def user_path(app_id, user_id, rest = "")
+        Server.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}#{rest}")
+      end
+      private :user_path
+
+      def identifier_path(app_id, user_id, identifier_id)
+        user_path(app_id, user_id, "/identifiers/#{URI.encode_www_form_component(identifier_id)}")
+      end
+      private :identifier_path
 
       # Removes one of a user's passkeys.
       def delete_passkey(app_id, user_id, passkey_id)
@@ -274,8 +367,41 @@ module FoxLogin
       #
       #   result = admin.tokens.verify("app_...", bearer_token)
       #   result["claims"]["sub"] # => "usr_eu_..."
+      #
+      # A token of a sign-in that still has requirements (+req+ claim) is not a signed-in user:
+      # Fox Login answers +403 requirements_pending+, and an answer whose claims still carry
+      # +req+ raises the same.
       def verify(app_id, token)
-        @admin.call("POST", Server.app_path(app_id, "/tokens/verify"), { token: token })
+        result = @admin.call("POST", Server.app_path(app_id, "/tokens/verify"), { token: token })
+        req = result.is_a?(Hash) && result["claims"].is_a?(Hash) ? Array(result["claims"]["req"]) : []
+        req = req.reject { |r| r.nil? || r.to_s.empty? }.map(&:to_s)
+        unless req.empty?
+          raise FoxLogin::Error.new(status: 403, code: "requirements_pending",
+                                    message: "This sign-in still has requirements to meet; the token is not a signed-in user.",
+                                    details: { "requirements" => req })
+        end
+        result
+      end
+    end
+
+    # Links Fox Login sent (magic links, password reset, verification, invitations, dispute
+    # links) are bound to their user and address: once either changes the link is stale.
+    class Links
+      def initialize(admin)
+        @admin = admin
+      end
+
+      # Checks a link token on your backend (secret key only) before acting on it:
+      # {"valid" => true, "user_id", "identifier"}, or FoxLogin::Error +link_stale+ (410) when
+      # the user or the address changed or the user is gone. +expect_email:+ /
+      # +expect_user_id:+ also require that address / user.
+      #
+      #   admin.links.verify(token, expect_user_id: "usr_tr_...")
+      def verify(token, expect_email: nil, expect_user_id: nil)
+        body = { token: token }
+        body[:expect_email] = expect_email unless expect_email.nil?
+        body[:expect_user_id] = expect_user_id unless expect_user_id.nil?
+        @admin.call("POST", "/links/verify", body)
       end
     end
 

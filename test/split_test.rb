@@ -11,7 +11,8 @@ class SplitTest < Minitest::Test
   EU = "https://eu.auth.foxlogin.app"
   LIB = File.expand_path("../lib", __dir__)
   FEATURE_METHODS = %i[start_passkey_registration google_sign_in_url oauth_sign_in_url send_magic_link setup_totp
-                       send_sms_code hosted_sign_in_url accept_invitation lookup_invitation step_up].freeze
+                       send_sms_code hosted_sign_in_url accept_invitation lookup_invitation step_up
+                       list_identifiers start_identifier_change].freeze
 
   # Loads +requires+ in a fresh Ruby and returns what it loaded: paths under lib/, base names otherwise.
   def loaded_by(*requires)

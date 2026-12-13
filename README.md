@@ -23,7 +23,7 @@ token verification and Ruby's `openssl` for ML-DSA-44 (see below).
 
 | Require | Runs in | Key | What it has |
 |---|---|---|---|
-| `require "foxlogin/frontend"` | the end-user side of your app | publishable `pk_live_…` | `FoxLogin::Frontend`: sign-up (one call or in steps), sign-in (password, email code), password reset, the second step with a code (`verify_mfa`), tokens, profile, own sessions (`request`), sign-out, locate / availability / IP checks |
+| `require "foxlogin/frontend"` | the end-user side of your app | publishable `pk_live_…` | `FoxLogin::Frontend`: sign-up with an email, a phone or a username (one call or in steps; guests), sign-in (password, email / SMS code), requirements (`complete_requirements`), password reset, the second step with a code (`verify_mfa`), tokens, profile, own sessions (`request`), sign-out, locate / availability / IP checks |
 | `require "foxlogin/frontend/<feature>"` | the end-user side | publishable | one feature each, see below |
 | `require "foxlogin/server"` | your backend only | secret `sk_live_…` or organization `fk_live_…` | `FoxLogin::Server` (Management API), `FoxLogin.verify_token`, `FoxLogin.require_fresh_auth` |
 
@@ -41,6 +41,7 @@ and its `ed25519` dependency):
 | `foxlogin/frontend/sms` | `FoxLogin::Frontend::Sms` | `send_sms_code`, `sign_in_with_sms` |
 | `foxlogin/frontend/hosted` | `FoxLogin::Frontend::Hosted` | `create_pkce`, `hosted_sign_in_url`, `exchange_hosted_code`, `handle_hosted_redirect`, `hosted_sign_out_url` |
 | `foxlogin/frontend/invitations` | `FoxLogin::Frontend::Invitations` | `lookup_invitation`, `accept_invitation` |
+| `foxlogin/frontend/identifiers` | `FoxLogin::Frontend::Identifiers` | `list_identifiers`, `start_identifier_change`, `submit_old_code`, `passkey_options_for_change`, `submit_factor`, `confirm_identifier_change`, `resend_identifier_change_code`, `cancel_identifier_change`, `make_identifier_primary`, `dispute_identifier_change`, `restore_identifier_dispute` |
 
 `Social.handle_redirect` handles social returns only (it returns `nil` for a magic link);
 `MagicLink.handle_magic_link_redirect` handles magic links only.
@@ -101,6 +102,91 @@ token = fox.get_token
 fox.sign_out
 ```
 
+### Sign in with an email, a phone number or a username
+
+An application decides which identifiers its users have (`fox.identifier_settings`: `email`,
+`phone` and `username`, each `"off"`, `"optional"` or `"required"`, plus `guest` and
+`default_calling_code`). A user needs at least one, and **email may be missing**: a user's
+`"email"` is `nil` then, and `"phone"`, `"phone_verified"`, `"username"` and `"identifiers"`
+(each `{"id", "kind", "value", "verified", "verified_at", "primary", "source", "state"}`)
+describe the rest.
+
+```ruby
+fox.identifier_settings # => {"email" => "optional", "phone" => "optional", "username" => "optional", "guest" => false, ...}
+
+fox.sign_up(email: email, password: password, country: "TR")   # {"status" => "verification_sent", "channel" => "email"}
+fox.sign_up(phone: "+905321234567", country: "TR")              # code by SMS, "channel" => "phone"; password optional
+fox.verify_sign_up(phone: "+905321234567", code: code)          # signs in
+fox.sign_up(username: "ece", password: password, country: "TR") # no code: signed in at once
+fox.sign_up_as_guest(country: "TR")                              # username guest-xxxxx; 403 guest_disabled when off
+
+# The sign-in box takes any of them; a national number gets the app's default_calling_code.
+fox.sign_in(identifier: typed, password: password)  # "ece", "ece@anka.com.tr", "+905321234567", "0532 123 45 67"
+fox.send_sign_in_code(identifier: typed)            # email code or SMS by kind: {"status" => "code_sent"}
+fox.verify_sign_in_code(identifier: typed, code: code)
+fox.start_password_reset(identifier: typed)         # a phone gets an SMS code
+fox.confirm_password_reset(identifier: typed, code: code, password: new_password)
+fox.locate(identifier: typed)                       # => {"region", "host"}
+```
+
+The steps flow takes `email:`, `phone:` or `identifier:` the same way
+(`start_sign_up(phone:, country:)`, `check_sign_up_code(phone:, code:)`,
+`complete_sign_up(phone:, code:, password:, username:)`; a username-only account is
+`complete_sign_up(username:, password:, country:)` without a code). Every `email:` call keeps
+working. Users cannot pick labels at sign-up any more (`400 labels_not_allowed`): see "Let users
+choose a label" below.
+
+### Requirements: a sign-in that still owes something
+
+When a user signs in but a required field is missing (`data_required`), a required email or
+phone is not verified (`verification_required`) or 2FA must be set up (`mfa_setup_required`),
+the outcome is `"requirements"` instead of a session:
+
+```ruby
+r = fox.sign_in(identifier: typed, password: password)
+if r["status"] == "requirements"
+  r["requirements"]            # ["data_required", "verification_required"]
+  r["details"]["fields"]       # missing user fields, e.g. ["name"]
+  r["details"]["identifiers"]  # missing identifier kinds, e.g. ["email"]
+  r["details"]["verify"]       # values to verify: [{"id", "kind", "value"}]
+  fox.update_profile(name: "Ece")             # works with the restricted token
+  fox.start_identifier_change(action: "add", kind: "email", value: "ece@anka.com.tr") # then confirm with the code
+  fox.complete_requirements                   # => {"status" => "signed_in", "user" => ...}
+end
+```
+
+`get_token` stays `nil` until then; the restricted token (`fox.requirements_token`,
+`fox.pending_requirements`, `fox.state[:status] == :requirements`) only works for the profile,
+identifier changes and `complete_requirements`, and your backend refuses it
+(`requirements_pending`, 403). `complete_requirements` raises `requirements_pending` with
+`err.requirements` while something is left. A second-factor step (`verify_mfa`,
+`finish_passkey_mfa`) that ends in requirements raises `requirements_pending` and keeps them
+for `complete_requirements`.
+
+### Change sign-in identifiers
+
+```ruby
+fox.list_identifiers # {"identifiers" => [...], "factors" => {"totp", "passkey", "recovery_codes"}, "frozen" => false}
+
+change = fox.start_identifier_change(action: "change", kind: "email", identifier_id: "idn_...",
+                                     value: "new@anka.com.tr")["change"]
+change["steps"]                                   # [{"step" => "old_code", "done" => false}, {"step" => "factor", ...}, {"step" => "new_code", ...}]
+fox.submit_old_code(change["id"], code: old_code) # code sent to the old address
+fox.submit_factor(change["id"], totp: totp_code)  # or recovery_code:, or passkey_token: + credential:
+fox.confirm_identifier_change(change["id"], code: new_code) # {"user", "identifiers"}; the stored user is updated
+fox.make_identifier_primary("idn_...")
+fox.cancel_identifier_change(change["id"])
+```
+
+Adding, changing or deleting an identifier needs an authenticator app, a passkey or recovery
+codes first (`strong_factor_required`, 403, `err.factors`); SMS and email codes never count as
+the factor. Adding the first email or phone to an account without one only needs the code to
+the new value. Other answers: `identifier_taken` (409), `last_identifier` and
+`required_identifier` (409), `identifiers_frozen` (423), `plan_limit` (402). The old value gets
+a notice with a dispute link: `fox.dispute_identifier_change(token:)` (no sign-in) freezes the
+account, `fox.restore_identifier_dispute(dispute_id, totp: ...)` brings the old value back.
+`update_profile` no longer changes email, phone or username (`identifier_change_required`, 409).
+
 ### Sign in with a username (SDK contract 0.11)
 
 When the application turns on username sign-in (`sign_in.username`, which needs the `username`
@@ -160,8 +246,9 @@ fox.check_availability(field: "username", value: "ece") # => {"available" => tru
 
 `check_availability` works for usernames and phone numbers (unique in the application across
 all regions). Email addresses are never checked this way, so nobody can find out which
-addresses have accounts. `sign_up` raises `FoxLogin::Error` with code `invalid_email` or
-`invalid_field` (`details["field"] == "phone"`) before sending a malformed email or phone.
+addresses have accounts. `sign_up` raises `FoxLogin::Error` with code `invalid_email`,
+`invalid_phone`, `invalid_username`, `missing_identifier` (none given) or `invalid_field`
+(a profile phone, `details["field"] == "phone"`) before sending anything malformed.
 
 ### Sign in with Google
 
@@ -246,8 +333,10 @@ end
 ### Sign-up fields
 
 ```ruby
-app = fox.get_app_config   # sign-in methods, providers and user fields of the application
+app = fox.get_app_config   # sign-in methods, providers, user fields and identifiers of the application
 # app["user_fields"]["fields"]["username"]["mode"] == "required" -> show a required username input
+# modes are "off" / "optional" / "required" ("on" is read as "optional"); "email" is a field too,
+# a custom field may carry "off_since". There is no "label_groups" any more.
 fox.sign_up(email: email, password: password, country: "TR", profile: { "username" => "ayse", "plan" => "pro" })
 ```
 
@@ -259,11 +348,13 @@ off answers `method_disabled` (403).
 
 ```ruby
 me = fox.get_profile
-fox.update_profile(name: "Ece", profile: { "username" => "ece" }) # only "user can edit" fields
+fox.update_profile(name: "Ece", profile: { "plan" => "pro" }) # only "user can edit" fields
 ```
 
-Both need a signed-in user (`signed_out`, 401, otherwise) and update the stored user. Errors:
-`field_not_editable`, `missing_field`, `invalid_field` (400) and `field_taken` (409).
+Both need a signed-in user, or a sign-in waiting for requirements (`signed_out`, 401,
+otherwise) and update the stored user. Errors: `field_not_editable`, `missing_field`,
+`invalid_field` (400), `field_taken` and `identifier_change_required` (409; identifiers change
+through `start_identifier_change`).
 
 ### Sign-up in steps
 
@@ -395,6 +486,8 @@ The code is exchanged at the region the page returned (`fox_region`), with
 ```ruby
 claims = FoxLogin.verify_token(bearer_token, application_id: "app_...")
 # claims["sub"] = user id, claims["rgn"] = "TR", claims["labels"] = {"store" => "..."}
+# A token of a sign-in that still has requirements (non-empty "req" claim) is never a signed-in
+# user: verify_token raises requirements_pending (403, err.requirements).
 
 # A secret key (sk_live_...) belongs to one application. Copy it from the application's API keys tab.
 admin = FoxLogin::Admin.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
@@ -452,7 +545,8 @@ verification, it does not check whether the session was revoked.
 ### Require a recent sign-in
 
 Claims carry `amr`, `auth_time`, `mfa`, `mfa_time`, `email` and `email_verified` when the token
-has them:
+has them (no `email` for a user without one), and, where the application turns identifier
+claims on, `phone_number`, `phone_number_verified` and `preferred_username`:
 
 ```ruby
 claims = FoxLogin.verify_token(token, application_id: "app_...")
@@ -465,6 +559,10 @@ FoxLogin.require_fresh_auth(claims, mfa: true, mfa_max_age: 300)  # fresh 2FA
 ### Applications, users, invitations and providers
 
 ```ruby
+admin.users.create("app_...", phone: "+905321234567", country: "TR", phone_verified: true) # email, phone and/or username
+admin.users.update("app_...", "usr_tr_...", name: "Ayşe") # identifiers: 409 identifier_change_required
+admin.users.list("app_...", email_verified: false)    # also phone_verified: false, q:, status:, limit:, cursor: ...
+admin.users.search("app_...", filter: { "phone_verified" => false }, fields: %w[id phone])
 admin.users.batch("app_...", %w[usr_eu_1 usr_tr_2]) # data, not_found, regions_unavailable, partial
 admin.users.passkeys("app_...", "usr_eu_1")
 admin.users.delete_passkey("app_...", "usr_eu_1", "pk_...")
@@ -488,6 +586,45 @@ admin.providers.update("app_...", "github", enabled: true, mode: "custom", # "pl
                                       client_secret: ENV.fetch("GITHUB_CLIENT_SECRET") })
 ```
 
+### A user's identifiers
+
+```ruby
+admin.users.identifiers("app_...", "usr_tr_...")
+admin.users.add_identifier("app_...", "usr_tr_...", kind: "email", value: "ayse@anka.com.tr") # starts unverified
+admin.users.update_identifier("app_...", "usr_tr_...", "idn_...", primary: true)
+admin.users.delete_identifier("app_...", "usr_tr_...", "idn_...") # 409 last_identifier / required_identifier
+admin.users.unfreeze("app_...", "usr_tr_...")                      # after a dispute froze them
+```
+
+The user's other channels are told first. A Support-role key gets
+`{"status" => "approval_requested", "request" => {...}}` (202): an owner or admin approves it in
+the dashboard.
+
+### Let users choose a label
+
+Users cannot pick labels at sign-up any more (`400 labels_not_allowed`). Show the choices in
+your app, send the choice to your backend, and set it there with the secret key:
+
+```ruby
+# your backend, after checking the user's token
+claims = FoxLogin.verify_token(bearer, application_id: "app_...")
+plan = %w[free pro].include?(params[:plan]) ? params[:plan] : "free" # only values you offer
+admin.users.set_labels("app_...", claims["sub"], { "plan" => plan }) # replaces all labels; {} removes them
+```
+
+The token carries the new labels from the next refresh.
+
+### Check a link (stale links)
+
+Magic links, password reset, verification, invitation and dispute links are bound to their user
+and address. Before acting on one in your backend:
+
+```ruby
+admin.links.verify(token, expect_email: "ayse@anka.com.tr", expect_user_id: "usr_tr_...")
+# => {"valid" => true, "user_id" => "usr_tr_...", "identifier" => {...}}
+# FoxLogin::Error link_stale (410) when the address changed or the user is gone
+```
+
 ### Rack middleware
 
 ```ruby
@@ -502,7 +639,9 @@ class FoxLoginAuth
       begin
         env["foxlogin.claims"] = FoxLogin.verify_token(header.sub("Bearer ", ""))
       rescue FoxLogin::Error => e
-        return [401, { "content-type" => "application/json" }, [{ error: e.code }.to_json]]
+        # requirements_pending (403): a sign-in that still owes something is not signed in.
+        status = e.status == 403 ? 403 : 401
+        return [status, { "content-type" => "application/json" }, [{ error: e.code }.to_json]]
       end
     end
     @app.call(env)
@@ -568,6 +707,18 @@ Every failure raises `FoxLogin::Error` with `status`, `code` (`invalid_credentia
 `invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
 `wrong_application`, `jwks_fetch_failed`, `step_up_required`, `username_field_off`,
 `secret_key_in_browser`, `already_claimed`, `not_agent_account`, ...), `message`, `retryable` and `retry_after` (seconds).
+
+`FoxLogin::ErrorCodes` names the codes of identifiers, requirements and links:
+`STRONG_FACTOR_REQUIRED` (403, `err.factors`), `LINK_STALE` (410), `REQUIREMENTS_PENDING` (403,
+`err.requirements`), `IDENTIFIER_TAKEN`, `IDENTIFIER_CHANGE_REQUIRED`, `LAST_IDENTIFIER`,
+`REQUIRED_IDENTIFIER` (409), `IDENTIFIERS_FROZEN` (423), `LABELS_NOT_ALLOWED`,
+`MISSING_IDENTIFIER`, `INVALID_PHONE`, `INVALID_USERNAME` (400), `GUEST_DISABLED` (403),
+`PLAN_LIMIT` (402) and `CUSTOM_FIELD_NOT_DELETABLE` (422).
+
+```ruby
+rescue FoxLogin::Error => e
+  show_authenticator_setup(e.factors) if e.code == FoxLogin::ErrorCodes::STRONG_FACTOR_REQUIRED
+```
 
 ## Other languages
 

@@ -8,11 +8,13 @@ require_relative "frontend/mfa"
 require_relative "frontend/sms"
 require_relative "frontend/hosted"
 require_relative "frontend/invitations"
+require_relative "frontend/identifiers"
 
 module FoxLogin
   # The frontend client with every feature as a method: FoxLogin::Frontend
   # (sign-up, sign-in, tokens, profile, sessions) plus social sign-in, magic
-  # links, passkeys, two-factor, SMS sign-in, hosted pages and invitations.
+  # links, passkeys, two-factor, SMS sign-in, hosted pages, invitations and
+  # identifier management.
   # Each method is the same-named function of a feature module
   # (<tt>fox.list_passkeys</tt> is
   # <tt>FoxLogin::Frontend::Passkeys.list_passkeys(fox)</tt>).
@@ -42,7 +44,11 @@ module FoxLogin
                           send_sms_mfa_code remove_sms_mfa step_up],
       Frontend::Sms => %i[send_sms_code sign_in_with_sms],
       Frontend::Hosted => %i[hosted_sign_in_url exchange_hosted_code handle_hosted_redirect hosted_sign_out_url],
-      Frontend::Invitations => %i[lookup_invitation accept_invitation]
+      Frontend::Invitations => %i[lookup_invitation accept_invitation],
+      Frontend::Identifiers => %i[list_identifiers start_identifier_change submit_old_code passkey_options_for_change
+                                  submit_factor confirm_identifier_change resend_identifier_change_code
+                                  cancel_identifier_change make_identifier_primary dispute_identifier_change
+                                  restore_identifier_dispute]
     }.freeze
     private_constant :FEATURES
 

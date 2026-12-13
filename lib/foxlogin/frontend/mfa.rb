@@ -112,10 +112,9 @@ module FoxLogin
 
       # With +mfa_token+ and a session in +r+: stores it and returns the user.
       def finish_waiting_sign_in(fox, r, mfa_token)
-        return nil unless mfa_token && r["user"] && r["access_token"]
+        return nil unless mfa_token && r["user"] && (r["access_token"] || r["requirements_token"])
 
-        Internals.save(fox, r["user"], r, Internals.take_mfa_host(fox, mfa_token))
-        r["user"]
+        Internals.save_session_answer(fox, r, Internals.take_mfa_host(fox, mfa_token))
       end
       private_class_method :finish_waiting_sign_in
     end

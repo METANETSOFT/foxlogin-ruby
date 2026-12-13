@@ -72,14 +72,14 @@ module FoxLogin
       end
 
       # Uses the passkey as the second factor: finishes the sign-in, stores the
-      # session and returns the user.
+      # session and returns the user (+requirements_pending+ when the sign-in
+      # still owes something, see Frontend#complete_requirements).
       def finish_passkey_mfa(fox, mfa_token:, passkey_token:, credential:)
         host = Internals.mfa_host(fox, mfa_token)
         body = { mfa_token: mfa_token, passkey_token: passkey_token, credential: credential_hash(credential) }
         session = Internals.post(fox, "/v1/client/sign_in/mfa/passkey/verify", body, host)
         Internals.take_mfa_host(fox, mfa_token)
-        Internals.save(fox, session["user"], session, host)
-        session["user"]
+        Internals.save_session_answer(fox, session, host)
       end
 
       # The authenticator's answer as a Hash (from a Hash or a JSON String).
