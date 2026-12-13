@@ -56,8 +56,8 @@ class ServerV010Test < Minitest::Test
     refused("invalid_token", "Signature") { FoxLogin.verify_token(swapped, keys: jwks) }
 
     # A list of JWKs and a Hash of kid to Ed25519::VerifyKey work too.
-    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims), keys: [okp("eu-v1")])["sub"]
-    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims), keys: { "eu-v1" => @signing["eu-v1"].verify_key })["sub"]
+    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims), keys: [okp("eu-v1")], multi_app: true)["sub"]
+    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims), keys: { "eu-v1" => @signing["eu-v1"].verify_key }, multi_app: true)["sub"]
   end
 
   def test_ml_dsa_44_is_verified_by_openssl_or_fails_closed
@@ -111,7 +111,7 @@ class ServerV010Test < Minitest::Test
     end
 
     good = sign(claims)
-    assert_equal "usr_eu_1", FoxLogin.verify_token(good, keys: jwks, algorithm: "EdDSA")["sub"]
+    assert_equal "usr_eu_1", FoxLogin.verify_token(good, keys: jwks, algorithm: "EdDSA", multi_app: true)["sub"]
     refused("invalid_token", "The application's tokens are signed with ML-DSA-44; this token uses EdDSA.") do
       FoxLogin.verify_token(good, keys: jwks, algorithm: "ML-DSA-44")
     end
@@ -123,13 +123,13 @@ class ServerV010Test < Minitest::Test
   def test_registered_claims
     jwks = { "keys" => [okp("eu-v1")] }
     now = Time.now.to_i
-    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims("exp" => now - 30)), keys: jwks)["sub"]
-    refused("invalid_token", "expired") { FoxLogin.verify_token(sign(claims("exp" => now - 90)), keys: jwks) }
-    refused("invalid_token", "not valid yet") { FoxLogin.verify_token(sign(claims("nbf" => now + 600)), keys: jwks) }
-    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims("nbf" => now + 30)), keys: jwks)["sub"]
-    refused("invalid_token", "subject") { FoxLogin.verify_token(sign(claims("sub" => "")), keys: jwks) }
-    refused("invalid_token", "expiry") { FoxLogin.verify_token(sign(claims.reject { |k, _| k == "exp" }), keys: jwks) }
-    refused("invalid_token", "expiry") { FoxLogin.verify_token(sign(claims("exp" => "soon")), keys: jwks) }
+    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims("exp" => now - 30)), keys: jwks, multi_app: true)["sub"]
+    refused("invalid_token", "expired") { FoxLogin.verify_token(sign(claims("exp" => now - 90)), keys: jwks, multi_app: true) }
+    refused("invalid_token", "not valid yet") { FoxLogin.verify_token(sign(claims("nbf" => now + 600)), keys: jwks, multi_app: true) }
+    assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims("nbf" => now + 30)), keys: jwks, multi_app: true)["sub"]
+    refused("invalid_token", "subject") { FoxLogin.verify_token(sign(claims("sub" => "")), keys: jwks, multi_app: true) }
+    refused("invalid_token", "expiry") { FoxLogin.verify_token(sign(claims.reject { |k, _| k == "exp" }), keys: jwks, multi_app: true) }
+    refused("invalid_token", "expiry") { FoxLogin.verify_token(sign(claims("exp" => "soon")), keys: jwks, multi_app: true) }
   end
 
   def test_jwks_cache_refetch_cooldown_and_fetch_failures
@@ -140,7 +140,7 @@ class ServerV010Test < Minitest::Test
       { status: 503, body: { "error" => "down" } }
     ]
     transport = Support::MockTransport.new("/v010.json" => ->(_call) { answers.shift })
-    options = { jwks_url: url, transport: transport }
+    options = { jwks_url: url, transport: transport, multi_app: true }
 
     assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims), **options)["sub"]
     assert_equal "usr_eu_1", FoxLogin.verify_token(sign(claims), **options)["sub"]

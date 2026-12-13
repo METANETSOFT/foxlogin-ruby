@@ -405,12 +405,12 @@ class IdentifiersTest < Minitest::Test
     assert_equal ["data_required"], error.requirements
 
     token, keys = signed("req" => [])
-    assert_equal "usr_eu_1", FoxLogin.verify_token(token, keys: keys)["sub"]
+    assert_equal "usr_eu_1", FoxLogin.verify_token(token, keys: keys, multi_app: true)["sub"]
   end
 
   def test_identifier_claims_are_optional
     token, keys = signed("phone_number" => "+905321234567", "phone_number_verified" => true, "preferred_username" => "ece")
-    claims = FoxLogin.verify_token(token, keys: keys)
+    claims = FoxLogin.verify_token(token, keys: keys, multi_app: true)
     refute claims.key?("email")
     refute claims.key?("email_verified")
     assert_equal "+905321234567", claims["phone_number"]

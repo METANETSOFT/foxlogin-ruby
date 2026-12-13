@@ -50,6 +50,14 @@ module FoxLogin
     # to verify offline instead of fetching +jwks_url:+ (cached for an hour; an unknown kid
     # refetches it at most every 30 seconds).
     #
+    # +application_id:+ is required by default (fox-operations#3960): every application in a
+    # region signs with the same region key, so a valid signature alone never says which
+    # application issued a token. The token's audience (+aud+, falling back to the legacy +app+
+    # claim) must equal it, or verification raises +wrong_application+. Pass +multi_app: true+
+    # instead for a backend that deliberately serves more than one of your own applications and
+    # compares the audience itself; without either, verification raises
+    # +missing_application_id+.
+    #
     # Without +keys:+ or +jwks_url:+ the keys come from the discovery document (FoxLogin::Discovery):
     # the key set of every region it lists (+jwks_uris+), and the issuer is the document's
     # (+issuer:+ overrides it). An unknown kid reads the document again at most every 30 seconds,
@@ -69,7 +77,7 @@ module FoxLogin
     # or raises FoxLogin::Error with code +invalid_token+, +wrong_application+,
     # +requirements_pending+, +jwks_fetch_failed+ or +invalid_option+ (an unknown
     # +algorithm:+, status 0).
-    def verify_token(token, jwks_url: nil, application_id: nil, keys: nil, transport: nil, algorithm: nil,
+    def verify_token(token, jwks_url: nil, application_id: nil, multi_app: false, keys: nil, transport: nil, algorithm: nil,
                      issuer: nil, discovery_url: nil, allowed_hosts: nil)
       if algorithm && !ALGORITHMS.include?(algorithm)
         raise FoxLogin::Error.new(status: 0, code: "invalid_option", message: "algorithm must be EdDSA or ML-DSA-44.",
@@ -103,8 +111,17 @@ module FoxLogin
       check_registered_claims(claims, expected_issuer)
       check_requirements(claims)
 
-      if application_id && claims["app"] != application_id
-        raise FoxLogin::Error.new(status: 401, code: "wrong_application", message: "The token belongs to another application.")
+      if application_id
+        audience = claims["aud"] || claims["app"]
+        if audience != application_id
+          raise FoxLogin::Error.new(status: 401, code: "wrong_application", message: "The token belongs to another application.")
+        end
+      elsif !multi_app
+        raise FoxLogin::Error.new(
+          status: 401,
+          code: FoxLogin::ErrorCodes::MISSING_APPLICATION_ID,
+          message: "Pass application_id: (or multi_app: true if this backend deliberately serves more than one of your applications)."
+        )
       end
 
       claims

@@ -65,6 +65,8 @@ module FoxLogin
     GUEST_DISABLED = "guest_disabled"
     # 400: no identifier given.
     MISSING_IDENTIFIER = "missing_identifier"
+    # 401: +application_id:+ (or +multi_app: true+) was not given to FoxLogin.verify_token.
+    MISSING_APPLICATION_ID = "missing_application_id"
     # 402: the plan does not include this (guests, several values of a kind).
     PLAN_LIMIT = "plan_limit"
     # 422: a custom field is deleted only after 30 days off.

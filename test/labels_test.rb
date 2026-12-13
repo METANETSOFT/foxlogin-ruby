@@ -30,7 +30,7 @@ class LabelsTest < Minitest::Test
     now = Time.now.to_i
     token = JWT.encode({ "iss" => "https://api.foxlogin.app", "sub" => "usr_eu_1", "rgn" => "EU", "app" => "app_1",
                          "sid" => "ses_1", "labels" => labels, "iat" => now, "exp" => now + 600 }, key, "EdDSA", { kid: "eu-v1" })
-    [user["labels"], info["labels"], FoxLogin.verify_token(token, keys: keys)["labels"]]
+    [user["labels"], info["labels"], FoxLogin.verify_token(token, keys: keys, multi_app: true)["labels"]]
   end
 
   def test_a_list_valued_label_decodes_on_a_user_an_invitation_and_token_claims

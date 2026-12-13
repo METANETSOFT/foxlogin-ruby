@@ -87,7 +87,7 @@ class BaseUrlEnvTest < Minitest::Test
     now = Time.now.to_i
     token = JWT.encode({ "iss" => "https://api-env.foxlogin.app", "sub" => "usr_1", "rgn" => "EU", "app" => "app_1",
                          "iat" => now, "exp" => now + 600 }, signing_key, "EdDSA", { kid: "env-v1" })
-    assert_equal "usr_1", FoxLogin.verify_token(token, transport: f)["sub"]
+    assert_equal "usr_1", FoxLogin.verify_token(token, transport: f, multi_app: true)["sub"]
     assert_equal ["api-env.foxlogin.app"], f.doc_hosts
   end
 

@@ -297,12 +297,12 @@ class DiscoveryTest < Minitest::Test
     f.doc["issuer"] = "https://id.foxlogin.app"
     f.etag = "v2"
     later.call(31)
-    assert_equal "usr_us_1", FoxLogin.verify_token(token, transport: f)["sub"]
+    assert_equal "usr_us_1", FoxLogin.verify_token(token, transport: f, multi_app: true)["sub"]
     assert_includes f.api, "us-east.auth.foxlogin.app/.well-known/jwks.json"
     # The issuer is the document's: the default one is now refused, an explicit option wins.
     other = sign.call("https://api.foxlogin.app")
     assert_equal "invalid_token", code { FoxLogin.verify_token(other, transport: f) }
-    assert_equal "usr_us_1", FoxLogin.verify_token(other, transport: f, issuer: "https://api.foxlogin.app")["sub"]
+    assert_equal "usr_us_1", FoxLogin.verify_token(other, transport: f, issuer: "https://api.foxlogin.app", multi_app: true)["sub"]
     # An unknown kid within 30 s of the last read does not read the document again.
     reads = f.docs.size
     assert_equal "invalid_token", code { FoxLogin.verify_token(sign.call("https://id.foxlogin.app", "nobody"), transport: f) }
