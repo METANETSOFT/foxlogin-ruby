@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Frontend and server entry points. `require "foxlogin/frontend"` gives `FoxLogin::Frontend`,
+  the core end-user client (sign-up, password and email-code sign-in, password reset,
+  `verify_mfa`, tokens, profile, sessions, sign-out). Social sign-in, magic links, passkeys,
+  two-factor, SMS sign-in, hosted pages and invitations are separate files of functions that
+  take the client first (`require "foxlogin/frontend/passkeys"` →
+  `FoxLogin::Frontend::Passkeys.list_passkeys(fox)`), loaded only when required.
+  `Social.handle_redirect` handles social returns only; the new
+  `MagicLink.handle_magic_link_redirect` handles magic links.
+- `require "foxlogin/server"` gives `FoxLogin::Server` (the Management API client) and token
+  verification without loading the frontend. `FoxLogin::Admin` is the same class.
+- Unchanged for existing code: `require "foxlogin"` loads everything and `FoxLogin::Client`
+  (now a subclass of `FoxLogin::Frontend`) keeps every method; it also gains
+  `handle_magic_link_redirect`.
 - `FOXLOGIN_BASE_URL` environment variable: the deployment root (e.g.
   `https://api-staging.foxlogin.app`) where the discovery document is read, for `Client`
   (region hosts come from the document), `Admin` (also the Management API base) and

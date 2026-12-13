@@ -19,6 +19,61 @@ tool `create_account`, which opens an organization; a person takes it over later
 Ruby 3.0+. Uses `net/http` (stdlib) with an injectable transport, the `ed25519` gem for EdDSA
 token verification and Ruby's `openssl` for ML-DSA-44 (see below).
 
+## Two entry points: frontend and server
+
+| Require | Runs in | Key | What it has |
+|---|---|---|---|
+| `require "foxlogin/frontend"` | the end-user side of your app | publishable `pk_live_…` | `FoxLogin::Frontend`: sign-up (one call or in steps), sign-in (password, email code), password reset, the second step with a code (`verify_mfa`), tokens, profile, own sessions (`request`), sign-out, locate / availability / IP checks |
+| `require "foxlogin/frontend/<feature>"` | the end-user side | publishable | one feature each, see below |
+| `require "foxlogin/server"` | your backend only | secret `sk_live_…` or organization `fk_live_…` | `FoxLogin::Server` (Management API), `FoxLogin.verify_token`, `FoxLogin.require_fresh_auth` |
+
+Each feature is a module of functions that take the client as their first argument, in its
+own file. Ruby loads only the files you require, so a feature you do not require is never
+loaded (`require "foxlogin/frontend"` loads neither the feature files nor the server code
+and its `ed25519` dependency):
+
+| Require | Module | Functions |
+|---|---|---|
+| `foxlogin/frontend/social` | `FoxLogin::Frontend::Social` | `google_sign_in_url`, `oauth_sign_in_url` (Google, Microsoft, GitHub, Apple), `handle_redirect`, `exchange_google_code`, `complete_google_sign_up` |
+| `foxlogin/frontend/magic_link` | `FoxLogin::Frontend::MagicLink` | `send_magic_link`, `handle_magic_link_redirect`, `sign_in_with_magic_link` |
+| `foxlogin/frontend/passkeys` | `FoxLogin::Frontend::Passkeys` | `start_passkey_sign_in`, `finish_passkey_sign_in`, `start_passkey_registration`, `finish_passkey_registration`, `list_passkeys`, `rename_passkey`, `delete_passkey`, `start_passkey_mfa`, `finish_passkey_mfa` |
+| `foxlogin/frontend/mfa` | `FoxLogin::Frontend::Mfa` | `setup_totp`, `enable_totp`, `disable_totp`, `send_mfa_sms_code`, `setup_sms_mfa`, `enable_sms_mfa`, `send_sms_mfa_code`, `remove_sms_mfa`, `step_up` |
+| `foxlogin/frontend/sms` | `FoxLogin::Frontend::Sms` | `send_sms_code`, `sign_in_with_sms` |
+| `foxlogin/frontend/hosted` | `FoxLogin::Frontend::Hosted` | `create_pkce`, `hosted_sign_in_url`, `exchange_hosted_code`, `handle_hosted_redirect`, `hosted_sign_out_url` |
+| `foxlogin/frontend/invitations` | `FoxLogin::Frontend::Invitations` | `lookup_invitation`, `accept_invitation` |
+
+`Social.handle_redirect` handles social returns only (it returns `nil` for a magic link);
+`MagicLink.handle_magic_link_redirect` handles magic links only.
+
+```ruby
+# The end-user side
+require "foxlogin/frontend"
+require "foxlogin/frontend/social"
+
+fox = FoxLogin::Frontend.new(publishable_key: "pk_live_eu_...")
+fox.sign_in(identifier: identifier, password: password)
+redirect_to FoxLogin::Frontend::Social.oauth_sign_in_url(fox, provider: "google",
+                                                         redirect_uri: "https://your.app/auth/callback",
+                                                         state: session[:fox_state])
+# on /auth/callback:
+FoxLogin::Frontend::Social.handle_redirect(fox, request.url, state: session[:fox_state])
+```
+
+```ruby
+# Your backend
+require "foxlogin/server"
+
+claims = FoxLogin.verify_token(bearer, application_id: "app_...")
+fox = FoxLogin::Server.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
+user = fox.users.get("app_...", claims["sub"])
+```
+
+`require "foxlogin"` still loads everything. `FoxLogin::Client` stays: it is
+`FoxLogin::Frontend` with every feature as a method (`fox.list_passkeys` instead of
+`FoxLogin::Frontend::Passkeys.list_passkeys(fox)`), and its `handle_redirect` handles both
+social returns and magic links. `FoxLogin::Admin` is the same class as `FoxLogin::Server`.
+The examples below use `FoxLogin::Client` and `FoxLogin::Admin`.
+
 ## Client: sign users in
 
 ```ruby

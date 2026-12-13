@@ -2,20 +2,28 @@
 
 require "uri"
 
+require_relative "version"
+require_relative "constants"
+require_relative "errors"
+require_relative "http"
+require_relative "discovery"
+
 module FoxLogin
-  # Management API client for your backend.
+  # Management API client for your backend (server only, never in a browser
+  # or app): <tt>require "foxlogin/server"</tt>. FoxLogin::Admin is the same
+  # class under its earlier name.
   #
   # Pass a secret key (+sk_live_…+) for one application, or an organization API key
   # (+fk_live_…+) for all applications. +secret_key:+ and +api_key:+ are the same option;
   # +secret_key:+ wins when both are given. Creating applications needs an organization key.
   #
-  #   fox = FoxLogin::Admin.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
+  #   fox = FoxLogin::Server.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
   #   user = fox.users.create("app_...", email: "mehmet@anka.com.tr", country: "TR")
   #
-  #   org = FoxLogin::Admin.new(api_key: ENV.fetch("FOXLOGIN_API_KEY")) # fk_live_...
+  #   org = FoxLogin::Server.new(api_key: ENV.fetch("FOXLOGIN_API_KEY")) # fk_live_...
   #   app = org.applications.create(name: "Anka Market", region: "TR")
   #   app["token_alg"] # "EdDSA" or "ML-DSA-44": pass it to FoxLogin.verify_token(algorithm:)
-  class Admin
+  class Server
     attr_reader :applications, :users, :invitations, :providers, :tokens, :organization
 
     # @raise [FoxLogin::Error] code +invalid_api_key+ when the key starts with neither +sk_+ nor +fk_+
@@ -121,7 +129,7 @@ module FoxLogin
       #
       #   admin.applications.update("app_...", sign_in: { username: true })
       def update(app_id, **fields)
-        @admin.call("PATCH", Admin.app_path(app_id), fields)
+        @admin.call("PATCH", Server.app_path(app_id), fields)
       end
 
       def list
@@ -167,19 +175,19 @@ module FoxLogin
       # "regions_unavailable" => [regions that could not be asked],
       # "partial" => true when one was missing}.
       def batch(app_id, ids)
-        @admin.call("POST", Admin.app_path(app_id, "/users/batch"), { ids: Array(ids) })
+        @admin.call("POST", Server.app_path(app_id, "/users/batch"), { ids: Array(ids) })
       end
 
       # A user's passkeys: {"data" => [{"id", "name", "backed_up", "created_at", "last_used_at"}]}.
       def passkeys(app_id, user_id)
-        @admin.call("GET", Admin.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys"))
+        @admin.call("GET", Server.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys"))
       end
 
       # Removes one of a user's passkeys.
       def delete_passkey(app_id, user_id, passkey_id)
         @admin.call(
           "DELETE",
-          Admin.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys/" \
+          Server.app_path(app_id, "/users/#{URI.encode_www_form_component(user_id)}/passkeys/" \
                                  "#{URI.encode_www_form_component(passkey_id)}")
         )
         nil
@@ -202,14 +210,14 @@ module FoxLogin
         body[:name] = name if name
         body[:profile] = profile if profile
         body.merge!(options(labels, redirect_url, expires_in_days, inviter_name))
-        @admin.call("POST", Admin.app_path(app_id, "/invitations"), body)
+        @admin.call("POST", Server.app_path(app_id, "/invitations"), body)
       end
 
       # Invites many people with the same country and options. Returns
       # {"data" => [{"email", "status", "invitation", "error"}], "created", "failed"}.
       def bulk(app_id, emails:, country:, labels: nil, redirect_url: nil, expires_in_days: nil, inviter_name: nil)
         body = { emails: Array(emails), country: country }.merge(options(labels, redirect_url, expires_in_days, inviter_name))
-        @admin.call("POST", Admin.app_path(app_id, "/invitations/bulk"), body)
+        @admin.call("POST", Server.app_path(app_id, "/invitations/bulk"), body)
       end
 
       # Invitations, newest first, filtered by +status+ ("pending", "accepted",
@@ -220,23 +228,23 @@ module FoxLogin
         query = { "status" => status, "email" => email, "limit" => limit, "cursor" => cursor }
                 .reject { |_, v| v.nil? || v.to_s.empty? }
                 .transform_values(&:to_s)
-        path = Admin.app_path(app_id, "/invitations")
+        path = Server.app_path(app_id, "/invitations")
         path += "?#{URI.encode_www_form(query)}" unless query.empty?
         @admin.call("GET", path)
       end
 
       def get(app_id, invitation_id)
-        @admin.call("GET", Admin.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}"))
+        @admin.call("GET", Server.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}"))
       end
 
       # Revokes a pending invitation: its link stops working.
       def revoke(app_id, invitation_id)
-        @admin.call("POST", Admin.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}/revoke"))
+        @admin.call("POST", Server.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}/revoke"))
       end
 
       # Emails a pending invitation again.
       def resend(app_id, invitation_id)
-        @admin.call("POST", Admin.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}/resend"))
+        @admin.call("POST", Server.app_path(app_id, "/invitations/#{URI.encode_www_form_component(invitation_id)}/resend"))
       end
 
       private
@@ -267,7 +275,7 @@ module FoxLogin
       #   result = admin.tokens.verify("app_...", bearer_token)
       #   result["claims"]["sub"] # => "usr_eu_..."
       def verify(app_id, token)
-        @admin.call("POST", Admin.app_path(app_id, "/tokens/verify"), { token: token })
+        @admin.call("POST", Server.app_path(app_id, "/tokens/verify"), { token: token })
       end
     end
 
@@ -296,11 +304,11 @@ module FoxLogin
 
       # {"data" => [providers]}.
       def list(app_id)
-        @admin.call("GET", Admin.app_path(app_id, "/providers"))
+        @admin.call("GET", Server.app_path(app_id, "/providers"))
       end
 
       def get(app_id, provider)
-        @admin.call("GET", Admin.app_path(app_id, "/providers/#{URI.encode_www_form_component(provider)}"))
+        @admin.call("GET", Server.app_path(app_id, "/providers/#{URI.encode_www_form_component(provider)}"))
       end
 
       # Turns a provider on or off and sets its +mode+ ("platform": Fox Login's
@@ -315,8 +323,11 @@ module FoxLogin
         if credentials
           body[:credentials] = credentials.transform_keys(&:to_s).slice(*CREDENTIAL_KEYS).transform_values(&:to_s)
         end
-        @admin.call("PUT", Admin.app_path(app_id, "/providers/#{URI.encode_www_form_component(provider)}"), body)
+        @admin.call("PUT", Server.app_path(app_id, "/providers/#{URI.encode_www_form_component(provider)}"), body)
       end
     end
   end
+
+  # The Management API client under its earlier name: the same class as FoxLogin::Server.
+  Admin = Server
 end

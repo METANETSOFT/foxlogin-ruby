@@ -4,6 +4,25 @@ require "json"
 require "openssl"
 require "ed25519"
 
+require_relative "version"
+require_relative "constants"
+require_relative "errors"
+require_relative "http"
+require_relative "discovery"
+require_relative "jwks_cache"
+
+# foxlogin/server: your backend only (secret or organization key).
+#
+#   require "foxlogin/server"
+#
+#   claims = FoxLogin.verify_token(bearer, application_id: "app_...")
+#   fox = FoxLogin::Server.new(secret_key: ENV.fetch("FOXLOGIN_SECRET_KEY"))
+#   fox.users.get("app_...", claims["sub"])
+#
+# FoxLogin::Server (the Management API client; FoxLogin::Admin is the same
+# class) and token verification (FoxLogin.verify_token,
+# FoxLogin.require_fresh_auth). It does not load the frontend client.
+
 module FoxLogin
   @jwks_cache = JwksCache.new
   @default_transport = NetHttpTransport.new
@@ -272,3 +291,5 @@ module FoxLogin
     end
   end
 end
+
+require_relative "admin"
