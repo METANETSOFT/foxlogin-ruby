@@ -452,7 +452,8 @@ module FoxLogin
     # to keep it. Works with a sign-in that still has requirements (fill in
     # what +data_required+ asks, then #complete_requirements). Identifiers
     # (email, phone, username) are not changed here (+409
-    # identifier_change_required+): use FoxLogin::Frontend::Identifiers.
+    # identifier_change_2fa_required+, <tt>details</tt> "field", "factors" and
+    # "steps" ["factor", "new_code"]): use FoxLogin::Frontend::Identifiers.
     # Errors: +field_not_editable+, +missing_field+, +invalid_field+ (400),
     # +field_taken+ (409); <tt>details["field"]</tt> names the field. Returns
     # the updated user.

@@ -296,8 +296,10 @@ class IdentifiersTest < Minitest::Test
                                             "factors" => { "totp" => true, "passkey" => false, "recovery_codes" => true },
                                             "frozen" => false } },
       "/v1/client/identifiers/changes" => { status: 201, body: { "change" => { "id" => "chg_1", "action" => "change", "kind" => "phone",
-                                                                               "steps" => [{ "step" => "old_code", "done" => false }],
+                                                                               "steps" => [{ "step" => "factor", "done" => false },
+                                                                                           { "step" => "new_code", "done" => false, "sent" => false }],
                                                                                "factors" => ["totp"], "expires_at" => "x" } } },
+      # Legacy: only changes started before 2026-12-15 carry an old_code step.
       "/v1/client/identifiers/changes/chg_1/old_code" => { body: { "change" => { "id" => "chg_1" } } },
       "/v1/client/identifiers/changes/chg_1/passkey/options" => { body: { "passkey_token" => "pkt_1", "options" => {} } },
       "/v1/client/identifiers/changes/chg_1/factor" => { body: { "change" => { "id" => "chg_1" } } },
@@ -318,9 +320,10 @@ class IdentifiersTest < Minitest::Test
     change = fox.start_identifier_change(action: "change", kind: "phone", identifier_id: "idn_1",
                                          value: "+90 532 999 99 99")["change"]
     assert_equal "chg_1", change["id"]
+    assert_equal %w[factor new_code], change["steps"].map { |s| s["step"] }
     assert_equal({ "action" => "change", "kind" => "phone", "identifier_id" => "idn_1", "value" => "+905329999999" },
                  calls("/v1/client/identifiers/changes").last.json_body)
-    fox.submit_old_code("chg_1", code: "111111")
+    fox.submit_old_code("chg_1", code: "111111") # deprecated, legacy changes only
     assert_equal({ "code" => "111111" }, @transport.calls.last.json_body)
     assert_equal "pkt_1", fox.passkey_options_for_change("chg_1")["passkey_token"]
     fox.submit_factor("chg_1", totp: "222222")
@@ -372,13 +375,18 @@ class IdentifiersTest < Minitest::Test
     end
   end
 
-  def test_profile_changes_of_identifiers_answer_identifier_change_required
+  def test_profile_changes_of_identifiers_answer_identifier_change_2fa_required
+    details = { "field" => "phone", "factors" => %w[totp], "steps" => %w[factor new_code] }
     fox = client("/v1/client/locate" => { body: { "region" => "EU", "host" => EU } },
                  "/v1/client/sign_in" => { body: session(Support::USER) },
-                 "/v1/client/profile" => error_body("identifier_change_required", 409, { "field" => "phone" }))
+                 "/v1/client/profile" => error_body("identifier_change_2fa_required", 409, details))
     fox.sign_in(email: "a@b.com", password: "pw")
     error = assert_raises(FoxLogin::Error) { fox.update_profile(profile: { "phone" => "+905321234567" }) }
-    assert_equal FoxLogin::ErrorCodes::IDENTIFIER_CHANGE_REQUIRED, error.code
+    assert_equal FoxLogin::ErrorCodes::IDENTIFIER_CHANGE_2FA_REQUIRED, error.code
+    assert_equal "identifier_change_2fa_required", error.code
+    assert_equal 409, error.status
+    assert_equal details, error.details
+    assert_equal %w[totp], error.factors
   end
 
   def test_identifier_management_needs_a_sign_in
