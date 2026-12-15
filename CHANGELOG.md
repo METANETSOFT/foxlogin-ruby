@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Web framework integrations (Rails, Rack / Sinatra)
+
+- New `require "foxlogin/rack"`: `FoxLogin::Rack::Middleware` (`env["foxlogin.user"]`,
+  `required: true` answers 401/403) and helpers `FoxLogin::Rack.user`, `.role?`, `.refusal`
+  for per-route checks (Sinatra). Plain Rack protocol: no extra gem.
+- New `require "foxlogin/rails"`: a Railtie (`config.foxlogin.application_id = ...`) and the
+  controller concern `FoxLogin::Rails::Authentication` (`require_fox_auth` /
+  `optional_fox_auth` before_actions, `fox_user`, `fox_role?`).
+- Neither is loaded by `require "foxlogin"`, and the gem gains no dependency (tested). Same
+  behaviour as `foxlogin/express` & co. in the JS SDK: token from `Authorization: Bearer`,
+  else the `foxlogin_token` cookie; 401 `{"error": {"code", "message"}}` without a valid token;
+  new `roles:` option (the token's `labels["role"]`) answers 403 `forbidden`.
+- Framework tests: `BUNDLE_GEMFILE=gemfiles/frameworks.gemfile bundle exec rake test`.
+
 ### Security fix (fox-operations#3960): `application_id:` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

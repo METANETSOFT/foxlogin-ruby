@@ -651,6 +651,65 @@ end
 use FoxLoginAuth
 ```
 
+## Web frameworks: Rails, Rack (Sinatra)
+
+`require "foxlogin"` loads no framework. The integrations are separate files you require
+yourself, and the gem depends on no framework:
+
+| Require | For | Needs |
+|---|---|---|
+| `require "foxlogin/rack"` | any Rack app: Sinatra, Roda, Hanami, Rails | nothing beyond foxlogin |
+| `require "foxlogin/rails"` | Rails controllers (Railtie + concern) | your app's Rails |
+
+Both read the token from `Authorization: Bearer <token>`, else from the `foxlogin_token` cookie
+(`cookie_name:` another one, `cookie_name: false` the header only), verify it with
+`FoxLogin.verify_token` and take its options (`application_id:` is required, or
+`multi_app: true`), plus `roles: ["admin"]`: the token's `labels["role"]` (a string or a list;
+`role_label:` another label) must hold one of them. Answers: 401 `{"error": {"code":
+"signed_out" | "invalid_token" | "wrong_application", "message"}}`, 403 `forbidden` without the
+role, 403 `requirements_pending`.
+
+**Rails**:
+
+```ruby
+# Gemfile
+gem "foxlogin", require: ["foxlogin", "foxlogin/rails"]
+
+# config/application.rb
+config.foxlogin.application_id = "app_..."
+
+class ApplicationController < ActionController::API   # or ActionController::Base
+  include FoxLogin::Rails::Authentication
+end
+
+class AccountsController < ApplicationController
+  require_fox_auth                                    # a before_action: only:/except: work
+  require_fox_auth roles: ["admin"], only: :destroy   # 403 without the role
+  # optional_fox_auth: fox_user is nil when signed out
+
+  def show
+    render json: { id: fox_user["sub"] }              # fox_role?("admin") for your own checks
+  end
+end
+```
+
+**Rack and Sinatra**:
+
+```ruby
+require "foxlogin/rack"
+
+# Every request must be signed in:
+use FoxLogin::Rack::Middleware, application_id: "app_...", required: true
+# env["foxlogin.user"]["sub"], or FoxLogin::Rack.user(env)
+
+# Or check per route (Sinatra); without required: the user is nil when signed out:
+use FoxLogin::Rack::Middleware, application_id: "app_..."
+get "/api/admin" do
+  halt(*FoxLogin::Rack.refusal(env, roles: ["admin"])) unless FoxLogin::Rack.role?(env, "admin")
+  json id: FoxLogin::Rack.user(env)["sub"]
+end
+```
+
 ## Hosts and paths: the discovery document
 
 The gem does not hard-code where Fox Login's servers are. On first use it reads the
