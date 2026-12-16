@@ -143,6 +143,17 @@ class AccountRegionTest < Minitest::Test
     end
   end
 
+  def test_a_usr_id_with_a_server_number_names_the_region_too
+    # User ids name the server that made them (usr_tr1_...); older ids the region only.
+    %w[usr_tr1_k3j9ab usr_tr12_k3j9ab usr_tr_k3j9ab].each do |id|
+      net = TwoRegions.new
+      fox = FoxLogin::Client.new(publishable_key: KEY, transport: net,
+                                 storage: stored(user: self.class.user(region: "", id: id), access_token: "opaque"))
+      fox.step_up(password: "pw")
+      assert_equal [TR], net.signed_in_hosts, id
+    end
+  end
+
   def test_a_call_after_sign_in_follows_409_wrong_region_once_and_remembers_the_host
     net = TwoRegions.new(wrong_region: true)
     storage = stored(host: "https://#{EU}", user: self.class.user(region: "", id: "usr_1"), access_token: "opaque")

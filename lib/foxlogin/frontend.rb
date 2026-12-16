@@ -1051,7 +1051,8 @@ module FoxLogin
 
     # The region the signed-in account lives in: the user's +region+, else
     # the +rgn+ claim of the access token, else the region in the user id
-    # (<tt>usr_tr_...</tt>). nil when none names one.
+    # (<tt>usr_tr_...</tt>, or <tt>usr_eu1_...</tt> with the number of the server that made it).
+    # nil when none names one.
     def account_region(session)
       user = session.user.is_a?(Hash) ? session.user : {}
       region = user["region"]
@@ -1060,7 +1061,7 @@ module FoxLogin
       rgn = rgn_of_token(session.access_token)
       return rgn if rgn
 
-      user["id"].to_s[/\Ausr_([a-z]{2})_/, 1]&.upcase
+      user["id"].to_s[/\Ausr_([a-z]{2})(?:[1-9][0-9]*)?_/, 1]&.upcase
     end
 
     # The +rgn+ claim of a JWT (read, not verified); nil when it has none.
