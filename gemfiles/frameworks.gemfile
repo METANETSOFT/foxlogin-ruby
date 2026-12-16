@@ -1,0 +1,13 @@
+# frozen_string_literal: true
+
+# The framework integration tests (test/rack_test.rb, test/rails_test.rb) with the frameworks
+# installed. The gem itself depends on none of them:
+#   BUNDLE_GEMFILE=gemfiles/frameworks.gemfile bundle exec rake test
+source "https://rubygems.org"
+
+gemspec path: ".."
+
+gem "actionpack", ">= 6.1"
+gem "railties", ">= 6.1"
+gem "rack", ">= 2.2"
+gem "rack-test", ">= 2.0"

@@ -6,3 +6,4 @@
 /doc/
 /.rspec_status
 *.gem
+/gemfiles/*.lock
