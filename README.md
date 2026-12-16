@@ -41,7 +41,7 @@ and its `ed25519` dependency):
 | `foxlogin/frontend/sms` | `FoxLogin::Frontend::Sms` | `send_sms_code`, `sign_in_with_sms` |
 | `foxlogin/frontend/hosted` | `FoxLogin::Frontend::Hosted` | `create_pkce`, `hosted_sign_in_url`, `exchange_hosted_code`, `handle_hosted_redirect`, `hosted_sign_out_url` |
 | `foxlogin/frontend/invitations` | `FoxLogin::Frontend::Invitations` | `lookup_invitation`, `accept_invitation` |
-| `foxlogin/frontend/identifiers` | `FoxLogin::Frontend::Identifiers` | `list_identifiers`, `start_identifier_change`, `submit_old_code`, `passkey_options_for_change`, `submit_factor`, `confirm_identifier_change`, `resend_identifier_change_code`, `cancel_identifier_change`, `make_identifier_primary`, `dispute_identifier_change`, `restore_identifier_dispute` |
+| `foxlogin/frontend/identifiers` | `FoxLogin::Frontend::Identifiers` | `list_identifiers`, `start_identifier_change`, `submit_old_code` (deprecated), `passkey_options_for_change`, `submit_factor`, `confirm_identifier_change`, `resend_identifier_change_code`, `cancel_identifier_change`, `make_identifier_primary`, `dispute_identifier_change`, `restore_identifier_dispute` |
 
 `Social.handle_redirect` handles social returns only (it returns `nil` for a magic link);
 `MagicLink.handle_magic_link_redirect` handles magic links only.
@@ -171,22 +171,28 @@ fox.list_identifiers # {"identifiers" => [...], "factors" => {"totp", "passkey",
 
 change = fox.start_identifier_change(action: "change", kind: "email", identifier_id: "idn_...",
                                      value: "new@anka.com.tr")["change"]
-change["steps"]                                   # [{"step" => "old_code", "done" => false}, {"step" => "factor", ...}, {"step" => "new_code", ...}]
-fox.submit_old_code(change["id"], code: old_code) # code sent to the old address
+change["steps"]                                   # [{"step" => "factor", "done" => false}, {"step" => "new_code", ...}]
 fox.submit_factor(change["id"], totp: totp_code)  # or recovery_code:, or passkey_token: + credential:
 fox.confirm_identifier_change(change["id"], code: new_code) # {"user", "identifiers"}; the stored user is updated
 fox.make_identifier_primary("idn_...")
 fox.cancel_identifier_change(change["id"])
 ```
 
-Adding, changing or deleting an identifier needs an authenticator app, a passkey or recovery
-codes first (`strong_factor_required`, 403, `err.factors`); SMS and email codes never count as
-the factor. Adding the first email or phone to an account without one only needs the code to
-the new value. Other answers: `identifier_taken` (409), `last_identifier` and
+Email and phone: `factor`, then `new_code` (sent to the new value once the factor is done).
+Deleting any identifier, or a username: `factor` only. No code goes to the old value. Adding,
+changing or deleting an identifier needs an authenticator app, a passkey or recovery codes
+first (`strong_factor_required`, 403, `err.factors`); SMS and email codes never count as the
+factor. The first email or phone of an account with no verified channel, or a kind the
+application requires and the account lacks, only needs the code to the new value.
+`submit_old_code` is deprecated: only changes started before 2026-12-15 carry a legacy
+`old_code` step. Other answers: `identifier_taken` (409), `last_identifier` and
 `required_identifier` (409), `identifiers_frozen` (423), `plan_limit` (402). The old value gets
 a notice with a dispute link: `fox.dispute_identifier_change(token:)` (no sign-in) freezes the
 account, `fox.restore_identifier_dispute(dispute_id, totp: ...)` brings the old value back.
-`update_profile` no longer changes email, phone or username (`identifier_change_required`, 409).
+`update_profile` no longer changes email, phone or username: `identifier_change_2fa_required`
+(409, `FoxLogin::ErrorCodes::IDENTIFIER_CHANGE_2FA_REQUIRED`) with `details` `field`, `factors`
+(the strong factors the account has; empty: set one up first) and `steps`
+(`["factor", "new_code"]`).
 
 ### Sign in with a username (SDK contract 0.11)
 
@@ -354,8 +360,9 @@ fox.update_profile(name: "Ece", profile: { "plan" => "pro" }) # only "user can e
 
 Both need a signed-in user, or a sign-in waiting for requirements (`signed_out`, 401,
 otherwise) and update the stored user. Errors: `field_not_editable`, `missing_field`,
-`invalid_field` (400), `field_taken` and `identifier_change_required` (409; identifiers change
-through `start_identifier_change`).
+`invalid_field` (400), `field_taken` and `identifier_change_2fa_required` (409; identifiers
+change through `start_identifier_change` with a strong second factor; `details` `field`,
+`factors`, `steps`).
 
 ### Sign-up in steps
 
@@ -563,7 +570,7 @@ FoxLogin.require_fresh_auth(claims, mfa: true, mfa_max_age: 300)  # fresh 2FA
 admin.users.create("app_...", phone: "+905321234567", country: "TR", phone_verified: true) # email, phone and/or username
 # A guest account: username, password and country only (no email or phone):
 admin.users.create("app_...", username: "player_42", password: password, country: "TR")
-admin.users.update("app_...", "usr_tr_...", name: "Ayşe") # identifiers: 409 identifier_change_required
+admin.users.update("app_...", "usr_tr_...", name: "Ayşe") # identifiers: 409 identifier_change_required (use the identifier calls; no codes, no 2FA)
 admin.users.list("app_...", email_verified: false)    # also phone_verified: false, q:, status:, limit:, cursor: ...
 admin.users.search("app_...", filter: { "phone_verified" => false }, fields: %w[id phone])
 admin.users.batch("app_...", %w[usr_eu_1 usr_tr_2]) # data, not_found, regions_unavailable, partial

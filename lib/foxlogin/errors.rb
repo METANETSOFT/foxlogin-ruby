@@ -51,8 +51,15 @@ module FoxLogin
     REQUIREMENTS_PENDING = "requirements_pending"
     # 409: the value is used by another account of the application.
     IDENTIFIER_TAKEN = "identifier_taken"
-    # 409: email, phone and username change through the identifier calls, not the profile / user update.
+    # 409 (Management API, <tt>users.update</tt>): email, phone and username change through
+    # the identifier calls (+add_identifier+, ...; no codes, no 2FA), not the user update.
     IDENTIFIER_CHANGE_REQUIRED = "identifier_change_required"
+    # 409 (end user, #update_profile): email, phone and username change through the identifier
+    # change calls with a strong second factor. +details+: "field" ("email", "phone",
+    # "username"), "factors" (the strong factors the account has, e.g. "totp", "passkey",
+    # "recovery_code"; empty: set one up first; FoxLogin::Error#factors) and "steps"
+    # (["factor", "new_code"]).
+    IDENTIFIER_CHANGE_2FA_REQUIRED = "identifier_change_2fa_required"
     # 409: the account's last identifier cannot be deleted.
     LAST_IDENTIFIER = "last_identifier"
     # 409: the last identifier of a kind the application requires.

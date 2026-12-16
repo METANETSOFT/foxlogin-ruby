@@ -187,7 +187,7 @@ module FoxLogin
       # Changes a user's name or profile values (<tt>PATCH …/users/{user_id}</tt>); only what
       # you pass is sent, +nil+ removes a value. Email, phone and username are not changed here
       # (+409 identifier_change_required+): use #add_identifier, #update_identifier and
-      # #delete_identifier.
+      # #delete_identifier, which change them directly (no codes, no second factor).
       #
       #   admin.users.update("app_...", "usr_tr_...", name: "Ayşe", profile: { "plan" => "pro" })
       def update(app_id, user_id, **fields)

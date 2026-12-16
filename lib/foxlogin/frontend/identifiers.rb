@@ -17,14 +17,19 @@ module FoxLogin
     #   change = FoxLogin::Frontend::Identifiers.start_identifier_change(fox, action: "add", kind: "phone",
     #                                                                     value: "+905321234567")["change"]
     #
-    # A change runs in steps (<tt>change["steps"]</tt>, each {"step", "done"}):
-    # +old_code+ (a code sent to the value being changed, or to a verified
-    # channel), +factor+ (an authenticator code, a recovery code or a passkey;
-    # SMS and email codes never count) and +new_code+ (a code sent to the new
-    # value once the others are done), then #confirm_identifier_change. Any
-    # add / change / delete needs an authenticator app, a passkey or recovery
-    # codes first (+403 strong_factor_required+, <tt>details["factors"]</tt>),
-    # except adding the first email or phone to an account that has none.
+    # A change runs in steps (<tt>change["steps"]</tt>, each {"step", "done"}),
+    # then #confirm_identifier_change. Adding or changing an email or phone:
+    # +factor+ (an authenticator code, a recovery code or a passkey; SMS and
+    # email codes never count), then +new_code+ (a code sent to the new value
+    # once the factor is done). Deleting any identifier, or adding or changing
+    # a username: +factor+ only. No code goes to the old value: the strong
+    # factor proves the account. Any add / change / delete needs an
+    # authenticator app, a passkey or recovery codes first (+403
+    # strong_factor_required+, <tt>details["factors"]</tt>), except the first
+    # email or phone of an account with no verified channel, or a kind the
+    # application requires and the account lacks (+new_code+ only; a
+    # username: nothing). Changes started before 2026-12-15 may still carry a
+    # legacy +old_code+ step (deprecated #submit_old_code).
     # Other answers: +409 identifier_taken+, +last_identifier+,
     # +required_identifier+, +423 identifiers_frozen+ (a dispute froze the
     # account), +402 plan_limit+.
@@ -46,8 +51,8 @@ module FoxLogin
 
       # Starts adding (+value:+), changing (+identifier_id:+ and +value:+) or deleting
       # (+identifier_id:+) an identifier of +kind+ ("email", "phone", "username"). Returns
-      # {"change" => {"id", "action", "kind", "steps", "factors", "expires_at"}}; the +old_code+
-      # is sent at once when the change needs one. Bad +action:+ / +kind:+ raise
+      # {"change" => {"id", "action", "kind", "steps", "factors", "expires_at"}}; steps are
+      # +factor+ then +new_code+ (email, phone) or +factor+ only (delete, username). Bad +action:+ / +kind:+ raise
       # +invalid_field+ (status 0, nothing sent).
       def start_identifier_change(fox, action:, kind:, identifier_id: nil, value: nil)
         check_choice("action", action, ACTIONS)
@@ -60,7 +65,10 @@ module FoxLogin
         Internals.authed_any(fox, "POST", "/v1/client/identifiers/changes", body)
       end
 
-      # The code sent to the old value (step +old_code+).
+      # DEPRECATED: the code sent to the old value (the legacy step +old_code+). The server no
+      # longer creates an +old_code+ step; only changes started before 2026-12-15 carry one.
+      # Kept working for those; new changes run +factor+ then +new_code+ (email, phone) or
+      # +factor+ only (delete, username).
       def submit_old_code(fox, change_id, code:)
         Internals.authed_any(fox, "POST", change_path(change_id, "/old_code"), { code: code })
       end
