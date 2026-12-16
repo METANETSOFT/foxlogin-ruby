@@ -254,6 +254,9 @@ class ClientTest < Minitest::Test
 
     def call(method, url, headers: {}, body: nil)
       uri = URI.parse(url)
+      # No discovery document (SDK contract 0.11): the built-in hosts and paths. Not recorded.
+      return json({ "error" => { "code" => "not_found", "message" => "no" } }, 404) if uri.path == FoxLogin::Discovery::PATH
+
       @hosts << "#{uri.host}#{uri.path}"
       data = body ? JSON.parse(body) : nil
       tr = uri.host.start_with?("tr.")
