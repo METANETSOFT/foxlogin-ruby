@@ -9,8 +9,7 @@ gem install foxlogin
 gem "foxlogin"
 ```
 
-Pre-release 0.11.0.beta.2 (SDK contract 0.11): `gem install foxlogin --pre`, or
-`gem "foxlogin", "0.11.0.beta.2"`.
+Current release: 0.12.0 (SDK contract 0.11), `gem "foxlogin", "~> 0.12"`.
 
 An AI agent can start without a key: the MCP server at `https://api.foxlogin.app/mcp` has the
 tool `create_account`, which opens an organization; a person takes it over later through
