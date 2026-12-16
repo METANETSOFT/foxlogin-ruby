@@ -168,11 +168,10 @@ module FoxLogin
     end
 
     # The "identifiers" block of #get_app_config: "email", "phone" and
-    # "username" (each "off" / "optional" / "required"), "guest" (true when
-    # #sign_up_as_guest works) and "default_calling_code" (digits such as
-    # "90", or nil: the country code the server adds to a national number
-    # typed in the sign-in box). Older servers have no such block: then
-    # email "required", phone "off", username as its user field, no guests.
+    # "username" (each "off" / "optional" / "required") and
+    # "default_calling_code" (digits such as "90", or nil: the country code
+    # the server adds to a national number typed in the sign-in box). Older servers have no such block: then
+    # email "required", phone "off", username as its user field.
     def identifier_settings
       config = get_app_config
       ids = config.is_a?(Hash) && config["identifiers"].is_a?(Hash) ? config["identifiers"] : nil
@@ -181,7 +180,7 @@ module FoxLogin
       fields = config.is_a?(Hash) && config["user_fields"].is_a?(Hash) ? config["user_fields"]["fields"] : nil
       username = fields.is_a?(Hash) && fields["username"].is_a?(Hash) ? fields["username"]["mode"] : nil
       { "email" => "required", "phone" => "off", "username" => username.is_a?(String) ? username : "off",
-        "guest" => false, "default_calling_code" => nil }
+        "default_calling_code" => nil }
     end
 
     # Which region a country's users are stored in, e.g. "TR" or "EU" (from
@@ -249,15 +248,6 @@ module FoxLogin
     def verify_sign_up(code:, email: nil, phone: nil, identifier: nil)
       target, host = identifier_target(email: email, phone: phone, identifier: identifier)
       complete_sign_in("/v1/client/sign_up/verify", target.merge(code: code), host)
-    end
-
-    # Signs a guest up (no identifier; the user gets a <tt>guest-xxxxx</tt>
-    # username) in the region of +country+ and signs in like #sign_in. Only
-    # when the application allows guests (<tt>identifier_settings["guest"]</tt>),
-    # else +403 guest_disabled+.
-    def sign_up_as_guest(country:)
-      result, host = post_to_country("/v1/client/sign_up/guest", { country: country }, country)
-      sign_in_outcome(result, host)
     end
 
     # Signs in with a password. Pass +identifier:+ (what the user typed in the sign-in box: an

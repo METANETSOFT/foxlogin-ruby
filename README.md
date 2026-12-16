@@ -23,7 +23,7 @@ token verification and Ruby's `openssl` for ML-DSA-44 (see below).
 
 | Require | Runs in | Key | What it has |
 |---|---|---|---|
-| `require "foxlogin/frontend"` | the end-user side of your app | publishable `pk_live_…` | `FoxLogin::Frontend`: sign-up with an email, a phone or a username (one call or in steps; guests), sign-in (password, email / SMS code), requirements (`complete_requirements`), password reset, the second step with a code (`verify_mfa`), tokens, profile, own sessions (`request`), sign-out, locate / availability / IP checks |
+| `require "foxlogin/frontend"` | the end-user side of your app | publishable `pk_live_…` | `FoxLogin::Frontend`: sign-up with an email, a phone or a username (one call or in steps), sign-in (password, email / SMS code), requirements (`complete_requirements`), password reset, the second step with a code (`verify_mfa`), tokens, profile, own sessions (`request`), sign-out, locate / availability / IP checks |
 | `require "foxlogin/frontend/<feature>"` | the end-user side | publishable | one feature each, see below |
 | `require "foxlogin/server"` | your backend only | secret `sk_live_…` or organization `fk_live_…` | `FoxLogin::Server` (Management API), `FoxLogin.verify_token`, `FoxLogin.require_fresh_auth` |
 
@@ -105,20 +105,21 @@ fox.sign_out
 ### Sign in with an email, a phone number or a username
 
 An application decides which identifiers its users have (`fox.identifier_settings`: `email`,
-`phone` and `username`, each `"off"`, `"optional"` or `"required"`, plus `guest` and
+`phone` and `username`, each `"off"`, `"optional"` or `"required"`, plus
 `default_calling_code`). A user needs at least one, and **email may be missing**: a user's
 `"email"` is `nil` then, and `"phone"`, `"phone_verified"`, `"username"` and `"identifiers"`
 (each `{"id", "kind", "value", "verified", "verified_at", "primary", "source", "state"}`)
 describe the rest.
 
 ```ruby
-fox.identifier_settings # => {"email" => "optional", "phone" => "optional", "username" => "optional", "guest" => false, ...}
+fox.identifier_settings # => {"email" => "optional", "phone" => "optional", "username" => "optional", ...}
 
 fox.sign_up(email: email, password: password, country: "TR")   # {"status" => "verification_sent", "channel" => "email"}
 fox.sign_up(phone: "+905321234567", country: "TR")              # code by SMS, "channel" => "phone"; password optional
 fox.verify_sign_up(phone: "+905321234567", code: code)          # signs in
 fox.sign_up(username: "ece", password: password, country: "TR") # no code: signed in at once
-fox.sign_up_as_guest(country: "TR")                              # username guest-xxxxx; 403 guest_disabled when off
+# Guests: no client-side guest sign-up. Your server creates a username account
+# (server.users.create(app_id, username:, password:, country:)); the app signs in with it.
 
 # The sign-in box takes any of them; a national number gets the app's default_calling_code.
 fox.sign_in(identifier: typed, password: password)  # "ece", "ece@anka.com.tr", "+905321234567", "0532 123 45 67"
@@ -560,6 +561,8 @@ FoxLogin.require_fresh_auth(claims, mfa: true, mfa_max_age: 300)  # fresh 2FA
 
 ```ruby
 admin.users.create("app_...", phone: "+905321234567", country: "TR", phone_verified: true) # email, phone and/or username
+# A guest account: username, password and country only (no email or phone):
+admin.users.create("app_...", username: "player_42", password: password, country: "TR")
 admin.users.update("app_...", "usr_tr_...", name: "Ayşe") # identifiers: 409 identifier_change_required
 admin.users.list("app_...", email_verified: false)    # also phone_verified: false, q:, status:, limit:, cursor: ...
 admin.users.search("app_...", filter: { "phone_verified" => false }, fields: %w[id phone])
@@ -712,7 +715,7 @@ Every failure raises `FoxLogin::Error` with `status`, `code` (`invalid_credentia
 `STRONG_FACTOR_REQUIRED` (403, `err.factors`), `LINK_STALE` (410), `REQUIREMENTS_PENDING` (403,
 `err.requirements`), `IDENTIFIER_TAKEN`, `IDENTIFIER_CHANGE_REQUIRED`, `LAST_IDENTIFIER`,
 `REQUIRED_IDENTIFIER` (409), `IDENTIFIERS_FROZEN` (423), `LABELS_NOT_ALLOWED`,
-`MISSING_IDENTIFIER`, `INVALID_PHONE`, `INVALID_USERNAME` (400), `GUEST_DISABLED` (403),
+`MISSING_IDENTIFIER`, `INVALID_PHONE`, `INVALID_USERNAME` (400),
 `PLAN_LIMIT` (402) and `CUSTOM_FIELD_NOT_DELETABLE` (422).
 
 ```ruby

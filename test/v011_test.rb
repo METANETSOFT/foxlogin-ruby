@@ -152,6 +152,33 @@ class V011Test < Minitest::Test
     assert app["sign_in"]["username"]
   end
 
+  def test_update_application_security_settings
+    fox = admin({ "/v1/applications/app_1" => { body: { "id" => "app_1" } } })
+    fox.applications.update(
+      "app_1",
+      password: { min_length: 12, require_symbol: true, leaked_check: true },
+      lockout: { enabled: true, max_attempts: 5, window_minutes: 15, lock_minutes: 30 },
+      session: { lifetime_minutes: 1440, idle_timeout_minutes: nil },
+      block_disposable_email: true,
+      allowed_origins: [],
+      mfa: { policy: "required" },
+      captcha: { enabled: true }
+    )
+    assert_equal "PATCH /v1/applications/app_1", sent
+    assert_equal(
+      {
+        "password" => { "min_length" => 12, "require_symbol" => true, "leaked_check" => true },
+        "lockout" => { "enabled" => true, "max_attempts" => 5, "window_minutes" => 15, "lock_minutes" => 30 },
+        "session" => { "lifetime_minutes" => 1440, "idle_timeout_minutes" => nil },
+        "block_disposable_email" => true,
+        "allowed_origins" => [],
+        "mfa" => { "policy" => "required" },
+        "captcha" => { "enabled" => true }
+      },
+      @transport.calls.last.json_body
+    )
+  end
+
   def test_update_application_username_field_off
     fox = admin({ "/v1/applications/app_1" => {
                   status: 400, body: { "error" => { "code" => "username_field_off", "message" => "no" } }

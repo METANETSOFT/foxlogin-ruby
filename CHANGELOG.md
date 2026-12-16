@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Application update carries every setting
+
+- `applications.update` documents every setting it passes through, among them the security
+  settings `password:`, `lockout:`, `session:`, `block_disposable_email:` and
+  `allowed_origins:` (browser origins that may use the publishable key; replaces the list,
+  `[]` allows every origin).
+
 ### Security fix (fox-operations#3960): `application_id:` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid
@@ -22,6 +29,16 @@ Fox Login's own servers were not affected.
   `verify_token` checks `"aud"`, falling back to the legacy `"app"` claim for tokens signed
   before this change.
 
+### Removed: guest sign-up
+
+- `FoxLogin::Frontend#sign_up_as_guest` (`POST /v1/client/sign_up/guest`) and
+  `FoxLogin::ErrorCodes::GUEST_DISABLED` are removed; `identifier_settings` no longer has a
+  `"guest"` default (a `"guest"` key from older servers passes through and can be ignored).
+  Guests are now ordinary username accounts your server creates with the secret key:
+  `server.users.create(app_id, username: u, password: pw, country: "TR")` (no email or phone);
+  the app then signs in with `sign_in(identifier: u, password: pw)`. An identifier's
+  `"source"` may still be `"guest"` for older accounts.
+
 ### Flexible sign-in identifiers
 
 Users sign in with an email, a phone number (E.164) or a username; email may be missing.
@@ -37,7 +54,6 @@ Users sign in with an email, a phone number (E.164) or a username; email may be 
   signs in at once (a sign-in outcome). `verify_sign_up`, `start_sign_up`,
   `check_sign_up_code` and `complete_sign_up` take `email:`, `phone:` or `identifier:`
   (`complete_sign_up(username:, country:)` for a username-only account).
-- `sign_up_as_guest(country:)` (`POST /v1/client/sign_up/guest`; `403 guest_disabled`).
 - `send_sign_in_code(identifier:)` / `verify_sign_in_code(identifier:, code:)` (alias of
   `sign_in_with_code`; `POST /v1/client/sign_in/code[/verify]`), `start_password_reset(identifier:)`,
   `confirm_password_reset(identifier:, ...)`, `locate(identifier:)`. Every `email:` form keeps
@@ -58,7 +74,7 @@ Users sign in with an email, a phone number (E.164) or a username; email may be 
 - `FoxLogin::ErrorCodes` constants and `FoxLogin::Error#requirements` / `#factors`:
   `strong_factor_required`, `link_stale`, `requirements_pending`, `identifier_taken`,
   `identifier_change_required`, `last_identifier`, `required_identifier`,
-  `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`, `missing_identifier`,
+  `identifiers_frozen`, `labels_not_allowed`, `missing_identifier`,
   `plan_limit`, `custom_field_not_deletable`, `invalid_phone`, `invalid_username`.
 - Server: `users.create(app_id, country:, email:, phone:, username:, email_verified:,
   phone_verified:, profile:, ...)`; `users.update`, `users.list` (filters such as

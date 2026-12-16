@@ -129,6 +129,19 @@ module FoxLogin
       # (+400 username_field_off+ otherwise).
       #
       #   admin.applications.update("app_...", sign_in: { username: true })
+      #
+      # Every setting the API accepts goes under its API name, among them the security
+      # settings (objects are merged key by key):
+      # +password:+ (+min_length+, +require_digit+, +require_mixed_case+, +require_symbol+,
+      # +leaked_check+), +lockout:+ (+enabled+, +max_attempts+, +window_minutes+,
+      # +lock_minutes+), +session:+ (+lifetime_minutes+, +idle_timeout_minutes+; +nil+ turns the
+      # idle timeout off), +block_disposable_email:+, +allowed_origins:+ (browser origins that may
+      # use the publishable key, at most 20; replaces the list, +[]+ allows every origin), +mfa:+,
+      # +identifiers:+, +sign_up:+, +password_reset:+, +captcha:+, +passkeys:+,
+      # +country_restriction:+, +sms:+ and +hosted:+.
+      #
+      #   admin.applications.update("app_...", lockout: { enabled: true, max_attempts: 5 },
+      #                             block_disposable_email: true, allowed_origins: ["https://shop.example"])
       def update(app_id, **fields)
         @admin.call("PATCH", Server.app_path(app_id), fields)
       end

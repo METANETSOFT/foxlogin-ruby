@@ -4,14 +4,15 @@ require_relative "test_helper"
 require "base64"
 
 # Flexible sign-in identifiers: users with an email, a phone number and/or a username (email
-# may be missing), sign-up / sign-in / reset with any of them, guests, the "requirements"
+# may be missing), sign-up / sign-in / reset with any of them, the "requirements"
 # sign-in outcome and its restricted token, identifier management, and the server side
 # (identifiers on users, labels, links.verify, req-claim rejection).
 class IdentifiersTest < Minitest::Test
   EU = "https://eu.auth.foxlogin.app"
   TR = "https://tr.auth.foxlogin.app"
-  IDENTIFIERS = { "email" => "optional", "phone" => "optional", "username" => "optional", "guest" => true,
-                  "default_calling_code" => "90" }.freeze
+  IDENTIFIERS = { "email" => "optional", "phone" => "optional", "username" => "optional",
+                  "default_calling_code" => "90",
+                  "guest" => true }.freeze # older servers still send "guest"; it passes through, unused
 
   PHONE_USER = Support::USER.merge(
     "id" => "usr_tr_2", "region" => "TR", "country" => "TR", "email" => nil, "email_verified" => false,
@@ -78,7 +79,7 @@ class IdentifiersTest < Minitest::Test
     old = client({}, nil).identifier_settings
     assert_equal "required", old["email"]
     assert_equal "off", old["phone"]
-    assert_equal false, old["guest"]
+    refute old.key?("guest")
   end
 
   # ---- Sign-up ----
@@ -127,17 +128,6 @@ class IdentifiersTest < Minitest::Test
     error = assert_raises(FoxLogin::Error) { fox.sign_up(email: "a@b.com", password: "pw", country: "DE") }
     assert_equal FoxLogin::ErrorCodes::LABELS_NOT_ALLOWED, error.code
     refute calls("/v1/client/sign_up").last.json_body.key?("labels")
-  end
-
-  def test_guest_sign_up
-    fox = client("/v1/client/sign_up/guest" => { body: session(PHONE_USER.merge("username" => "guest-a1b2c")) })
-    assert_equal "guest-a1b2c", fox.sign_up_as_guest(country: "TR")["user"]["username"]
-    guest = calls("/v1/client/sign_up/guest").last
-    assert guest.url.start_with?(TR)
-    assert_equal({ "country" => "TR" }, guest.json_body)
-
-    off = client("/v1/client/sign_up/guest" => error_body("guest_disabled", 403))
-    assert_equal FoxLogin::ErrorCodes::GUEST_DISABLED, assert_raises(FoxLogin::Error) { off.sign_up_as_guest(country: "DE") }.code
   end
 
   def test_sign_up_in_steps_with_a_phone_and_username_only_complete
@@ -432,9 +422,13 @@ class IdentifiersTest < Minitest::Test
                  @transport.calls.last.json_body)
     a.users.create("app_1", username: "ece", country: "TR")
     assert_equal({ "country" => "TR", "labels" => {}, "username" => "ece" }, @transport.calls.last.json_body)
+    # Guests are ordinary username accounts your server creates: no email, no phone.
+    a.users.create("app_1", username: "player_42", password: "s3cret-pw", country: "TR")
+    assert_equal({ "country" => "TR", "labels" => {}, "username" => "player_42", "password" => "s3cret-pw" },
+                 @transport.calls.last.json_body)
     error = assert_raises(FoxLogin::Error) { a.users.create("app_1", country: "TR") }
     assert_equal "missing_identifier", error.code
-    assert_equal 2, @transport.calls.size
+    assert_equal 3, @transport.calls.size
   end
 
   def test_update_list_search_and_labels

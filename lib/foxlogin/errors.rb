@@ -61,13 +61,11 @@ module FoxLogin
     IDENTIFIERS_FROZEN = "identifiers_frozen"
     # 400: users cannot pick labels at sign-up.
     LABELS_NOT_ALLOWED = "labels_not_allowed"
-    # 403: the application does not allow guest sign-up.
-    GUEST_DISABLED = "guest_disabled"
     # 400: no identifier given.
     MISSING_IDENTIFIER = "missing_identifier"
     # 401: +application_id:+ (or +multi_app: true+) was not given to FoxLogin.verify_token.
     MISSING_APPLICATION_ID = "missing_application_id"
-    # 402: the plan does not include this (guests, several values of a kind).
+    # 402: the plan does not include this (for example several values of a kind).
     PLAN_LIMIT = "plan_limit"
     # 422: a custom field is deleted only after 30 days off.
     CUSTOM_FIELD_NOT_DELETABLE = "custom_field_not_deletable"
