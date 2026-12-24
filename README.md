@@ -9,7 +9,7 @@ gem install foxlogin
 gem "foxlogin"
 ```
 
-Current release: 1.12.0 (SDK contract 0.11), `gem "foxlogin", "~> 1.12"`.
+Current release: 1.12.1 (SDK contract 0.11), `gem "foxlogin", "~> 1.12"`.
 
 An AI agent can start without a key: the MCP server at `https://api.foxlogin.app/mcp` has the
 tool `create_account`, which opens an organization; a person takes it over later through
@@ -34,7 +34,7 @@ and its `ed25519` dependency):
 | Require | Module | Functions |
 |---|---|---|
 | `foxlogin/frontend/social` | `FoxLogin::Frontend::Social` | `google_sign_in_url`, `oauth_sign_in_url` (Google, Microsoft, GitHub, Apple), `handle_redirect`, `exchange_google_code`, `complete_google_sign_up` |
-| `foxlogin/frontend/magic_link` | `FoxLogin::Frontend::MagicLink` | `send_magic_link`, `handle_magic_link_redirect`, `sign_in_with_magic_link` |
+| `foxlogin/frontend/magic_link` | `FoxLogin::Frontend::MagicLink` | `send_magic_link`, `handle_magic_link_redirect`, `sign_in_with_magic_link`, `sign_in_with_magic_link_code` |
 | `foxlogin/frontend/passkeys` | `FoxLogin::Frontend::Passkeys` | `start_passkey_sign_in`, `finish_passkey_sign_in`, `start_passkey_registration`, `finish_passkey_registration`, `list_passkeys`, `rename_passkey`, `delete_passkey`, `start_passkey_mfa`, `finish_passkey_mfa` |
 | `foxlogin/frontend/mfa` | `FoxLogin::Frontend::Mfa` | `setup_totp`, `enable_totp`, `disable_totp`, `send_mfa_sms_code`, `setup_sms_mfa`, `enable_sms_mfa`, `send_sms_mfa_code`, `remove_sms_mfa`, `step_up` |
 | `foxlogin/frontend/sms` | `FoxLogin::Frontend::Sms` | `send_sms_code`, `sign_in_with_sms` |
@@ -424,11 +424,60 @@ that code and the message "The sign-in did not finish (...)."; it is not retryab
 
 ### Magic links
 
+The email has a link and a six-digit code. The link works once, for 15 minutes, and only in the
+browser that asked for it (PKCE, S256). For that a random verifier has to be kept from the moment
+the link is asked for until it comes back.
+
+**A web backend (Rails, Sinatra):** one client serves many visitors, so keep the verifier yourself,
+in the visitor's own server-side session:
+
 ```ruby
-fox.send_magic_link(email: email, redirect_uri: "https://your.app/auth/callback") # link_sent
-# On https://your.app/auth/callback?fox_magic=...&fox_region=...
-fox.handle_redirect(request.url) # signs in; no state check (the link may open in another browser)
+pkce = FoxLogin::Client.create_pkce
+session[:magic_verifier] = pkce["verifier"]
+fox.send_magic_link(email: email, redirect_uri: "https://your.app/auth/callback",
+                    code_challenge: pkce["challenge"]) # link_sent; the SDK stores nothing
+
+# On https://your.app/auth/callback?fox_magic=...&fox_region=..., for the same visitor:
+result = fox.handle_magic_link_redirect(request.url, code_verifier: session[:magic_verifier]) # like sign_in
 ```
+
+It returns `nil` for any other URL, so a page that also takes social returns calls it first and
+`fox.handle_redirect(request.url, state: state)` after it. `sign_in_with_magic_link` takes
+`code_verifier:` too.
+
+**Do not share one client, or one storage, between visitors without `code_challenge:`.** The
+client holds one verifier: one visitor's verifier would be used for another. The same is true for
+the session: a client is signed in as one user.
+
+**A program with one user (command line, desktop):** the SDK keeps the verifier for you, in the
+client's `storage`. The person leaves the program to read the email, and it may have been closed
+when the link opens it again, so pass a `storage:` that lasts (the default `MemoryStorage` does
+not):
+
+```ruby
+fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_...", storage: my_file_storage) # get, set, remove
+fox.send_magic_link(email: email, redirect_uri: "https://your.app/auth/callback") # link_sent
+fox.handle_redirect(url) # the URL the link opened
+```
+
+The verifier stays for 15 minutes after the last request (`<session key>:magic`). Asking again
+keeps it, so an earlier link still works.
+
+**The email was opened on another device:** the person types the six-digit code from the same
+email where they asked for the link.
+
+```ruby
+fox.sign_in_with_magic_link_code(email: email, code: "482913") # + code_verifier: if you keep it
+```
+
+`FoxLogin::Error` codes:
+
+- `link_other_browser` (400): the link was opened in another browser than the one that asked for
+  it. Nobody is signed in and the link stays usable: ask the person to open it in the browser
+  where they asked for it, or to type the code there.
+- `magic_link_not_started` (status 0, nothing is sent): the code was entered where no link was
+  asked for in the last 15 minutes. Send a new link.
+- `invalid_link`, `invalid_code` (400): wrong, already used or expired.
 
 ### Two-factor by SMS
 

@@ -36,7 +36,8 @@ module FoxLogin
     # as the first argument.
     FEATURES = {
       Frontend::Social => %i[google_sign_in_url oauth_sign_in_url exchange_google_code complete_google_sign_up],
-      Frontend::MagicLink => %i[send_magic_link sign_in_with_magic_link handle_magic_link_redirect],
+      Frontend::MagicLink => %i[send_magic_link sign_in_with_magic_link sign_in_with_magic_link_code
+                                handle_magic_link_redirect],
       Frontend::Passkeys => %i[start_passkey_registration finish_passkey_registration list_passkeys rename_passkey
                                delete_passkey start_passkey_sign_in finish_passkey_sign_in start_passkey_mfa
                                finish_passkey_mfa],
@@ -60,16 +61,19 @@ module FoxLogin
 
     # On the redirect URI, for every social provider and for magic links:
     # a magic link (+fox_magic+) signs in like
-    # Frontend::MagicLink.handle_magic_link_redirect (no state check: it may
-    # be opened in another browser than the one that asked for it); anything
-    # else is Frontend::Social.handle_redirect. Returns +nil+ when the
-    # parameters are not a Fox Login return.
+    # Frontend::MagicLink.handle_magic_link_redirect, with the verifier
+    # #send_magic_link kept and not with +state+ (+link_other_browser+ in
+    # another browser than the one that asked; when your application kept the
+    # verifier itself, call #handle_magic_link_redirect with it first);
+    # anything else is Frontend::Social.handle_redirect. Returns +nil+ when
+    # the parameters are not a Fox Login return.
     def handle_redirect(url_or_params, state: nil)
       Frontend::MagicLink.handle_magic_link_redirect(self, url_or_params) ||
         Frontend::Social.handle_redirect(self, url_or_params, state: state)
     end
 
-    # A random PKCE code verifier and its S256 challenge (Frontend::Hosted.create_pkce).
+    # A random PKCE code verifier and its S256 challenge, for the hosted pages
+    # and for magic links (Frontend::Hosted.create_pkce).
     def self.create_pkce
       Frontend::Hosted.create_pkce
     end

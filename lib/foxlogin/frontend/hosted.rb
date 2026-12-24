@@ -26,12 +26,16 @@ module FoxLogin
       module_function
 
       # A random PKCE code verifier (43 characters) and its S256 challenge:
-      # {"verifier", "challenge"}. Keep the verifier (in the user's session)
-      # until the return.
+      # {"verifier", "challenge"}, for the hosted pages and for magic links.
+      # Keep the verifier (in the user's session) until the return.
       def create_pkce
         verifier = SecureRandom.urlsafe_base64(32, false)
-        challenge = [Digest::SHA256.digest(verifier)].pack("m0").tr("+/", "-_").delete("=")
-        { "verifier" => verifier, "challenge" => challenge }
+        { "verifier" => verifier, "challenge" => pkce_challenge(verifier) }
+      end
+
+      # The S256 challenge of a PKCE verifier (RFC 7636): base64url, no padding.
+      def pkce_challenge(verifier) # :nodoc:
+        [Digest::SHA256.digest(verifier)].pack("m0").tr("+/", "-_").delete("=")
       end
 
       # The URL of a page Fox Login hosts for the application; redirect the
