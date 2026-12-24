@@ -1105,6 +1105,17 @@ module FoxLogin
       @key
     end
 
+    # A value kept in the storage next to the session (+<session key>:<name>+).
+    def kept_value(name)
+      @storage.get("#{@storage_key}:#{name}")
+    end
+
+    # Keeps a value next to the session; nil removes it.
+    def keep_value(name, value)
+      key = "#{@storage_key}:#{name}"
+      value.nil? ? @storage.remove(key) : @storage.set(key, value)
+    end
+
     # The stored session (Stored), or nil.
     def current_session
       @mutex.synchronize { @session }
@@ -1239,7 +1250,7 @@ module FoxLogin
         wrong_region_host complete_sign_in sign_in_outcome save_session_answer authed authed_any at_account_host
         get_token save status_of redirect_params check_profile_phone profile_phone invalid_phone_error
         signed_out_error session_host publishable_key current_session mfa_host take_mfa_host replace_access_token
-        update_stored_user one_of!
+        update_stored_user one_of! kept_value keep_value
       ].each do |name|
         define_singleton_method(name) { |fox, *args, **kwargs, &block| fox.__send__(name, *args, **kwargs, &block) }
       end

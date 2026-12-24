@@ -196,19 +196,23 @@ class ClientV010Test < Minitest::Test
     assert_empty @server.calls
   end
 
-  def test_magic_links_sign_in_at_the_links_region_without_a_state_check
+  def test_magic_links_sign_in_at_the_links_region_with_the_kept_verifier_not_the_state
     @server.route("POST", "eu.auth.foxlogin.app/v1/client/locate", 200, { "region" => "TR", "host" => TR })
     @server.route("POST", "tr.auth.foxlogin.app/v1/client/sign_in/magic_link", 202, { "status" => "link_sent" })
     @server.route("POST", "tr.auth.foxlogin.app/v1/client/sign_in/magic_link/verify", 200, tr_session(4))
 
     client = fox
     assert_equal({ "status" => "link_sent" }, client.send_magic_link(email: "ayse@anka.com.tr", redirect_uri: "https://app.test/magic"))
-    assert_equal({ "email" => "ayse@anka.com.tr", "redirect_uri" => "https://app.test/magic" },
-                 @server.last("tr.auth.foxlogin.app/v1/client/sign_in/magic_link").json)
+    sent = @server.last("tr.auth.foxlogin.app/v1/client/sign_in/magic_link").json
+    challenge = sent["code_challenge"]
+    assert_equal({ "email" => "ayse@anka.com.tr", "redirect_uri" => "https://app.test/magic", "code_challenge" => challenge }, sent)
 
     result = client.handle_redirect("https://app.test/magic?fox_magic=mlt_abc&fox_region=TR", state: "kept-elsewhere")
     assert_equal "signed_in", result["status"]
-    assert_equal({ "token" => "mlt_abc" }, @server.last("tr.auth.foxlogin.app/v1/client/sign_in/magic_link/verify").json)
+    verify = @server.last("tr.auth.foxlogin.app/v1/client/sign_in/magic_link/verify").json
+    assert_equal %w[token code_verifier], verify.keys
+    assert_equal "mlt_abc", verify["token"]
+    assert_equal challenge, Digest::SHA256.base64digest(verify["code_verifier"]).tr("+/", "-_").delete("=")
     assert_equal "at4", client.get_token
   end
 
