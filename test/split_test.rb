@@ -10,7 +10,8 @@ require "rbconfig"
 class SplitTest < Minitest::Test
   EU = "https://eu.auth.foxlogin.app"
   LIB = File.expand_path("../lib", __dir__)
-  FEATURE_METHODS = %i[start_passkey_registration google_sign_in_url oauth_sign_in_url send_magic_link setup_totp
+  FEATURE_METHODS = %i[start_passkey_registration google_sign_in_url oauth_sign_in_url send_magic_link
+                       sign_in_with_magic_link_code setup_totp
                        send_sms_code hosted_sign_in_url accept_invitation lookup_invitation step_up
                        list_identifiers start_identifier_change].freeze
 
