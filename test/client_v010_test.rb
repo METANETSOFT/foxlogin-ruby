@@ -189,8 +189,8 @@ class ClientV010Test < Minitest::Test
     denied = refused("access_denied") { client.handle_redirect({ "fox_error" => "access_denied", "state" => "s1" }, state: "s1") }
     assert_equal "The sign-in did not finish (access_denied).", denied.message
     refute denied.retryable
-    refute refused("email_not_verified") { client.handle_redirect("https://app.test/cb?fox_error=email_not_verified") }.retryable
-    assert refused("provider_error") { client.handle_redirect({ "fox_error" => "provider_error" }) }.retryable
+    refute refused("email_not_verified") { client.handle_redirect("https://app.test/cb?fox_error=email_not_verified&state=s1") }.retryable
+    assert refused("provider_error") { client.handle_redirect({ "fox_error" => "provider_error", "state" => "s1" }) }.retryable
     refused("invalid_state") { client.handle_redirect({ "fox_code" => "c", "state" => "other" }, state: "s1") }
     assert_nil client.handle_redirect({ "page" => "2" })
     assert_empty @server.calls
