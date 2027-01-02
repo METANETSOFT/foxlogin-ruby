@@ -67,9 +67,9 @@ module FoxLogin
     # verifier itself, call #handle_magic_link_redirect with it first);
     # anything else is Frontend::Social.handle_redirect. Returns +nil+ when
     # the parameters are not a Fox Login return.
-    def handle_redirect(url_or_params, state: nil)
+    def handle_redirect(url_or_params, state: nil, code_verifier: nil)
       Frontend::MagicLink.handle_magic_link_redirect(self, url_or_params) ||
-        Frontend::Social.handle_redirect(self, url_or_params, state: state)
+        Frontend::Social.handle_redirect(self, url_or_params, state: state, code_verifier: code_verifier)
     end
 
     # A random PKCE code verifier and its S256 challenge, for the hosted pages

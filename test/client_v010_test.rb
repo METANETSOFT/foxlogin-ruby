@@ -176,8 +176,8 @@ class ClientV010Test < Minitest::Test
 
   def test_social_providers_and_redirect_errors
     client = fox
-    assert_equal "#{EU}/v1/oauth/github/start?publishable_key=pk_live_eu_x&redirect_uri=https%3A%2F%2Fapp.test%2Fcb&state=s1",
-                 client.oauth_sign_in_url(provider: "github", redirect_uri: "https://app.test/cb", state: "s1")
+    assert_match(/\A#{Regexp.escape("#{EU}/v1/oauth/github/start?publishable_key=pk_live_eu_x&redirect_uri=https%3A%2F%2Fapp.test%2Fcb&state=s1")}&code_challenge=[\w-]{43}&code_challenge_method=S256\z/,
+                 client.oauth_sign_in_url(provider: "github", redirect_uri: "https://app.test/cb", state: "s1"))
     %w[microsoft apple].each do |provider|
       assert_includes client.oauth_sign_in_url(provider: provider, redirect_uri: "https://app.test/cb"), "/v1/oauth/#{provider}/start?"
     end
@@ -189,8 +189,8 @@ class ClientV010Test < Minitest::Test
     denied = refused("access_denied") { client.handle_redirect({ "fox_error" => "access_denied", "state" => "s1" }, state: "s1") }
     assert_equal "The sign-in did not finish (access_denied).", denied.message
     refute denied.retryable
-    refute refused("email_not_verified") { client.handle_redirect("https://app.test/cb?fox_error=email_not_verified") }.retryable
-    assert refused("provider_error") { client.handle_redirect({ "fox_error" => "provider_error" }) }.retryable
+    refute refused("email_not_verified") { client.handle_redirect("https://app.test/cb?fox_error=email_not_verified&state=s1") }.retryable
+    assert refused("provider_error") { client.handle_redirect({ "fox_error" => "provider_error", "state" => "s1" }) }.retryable
     refused("invalid_state") { client.handle_redirect({ "fox_code" => "c", "state" => "other" }, state: "s1") }
     assert_nil client.handle_redirect({ "page" => "2" })
     assert_empty @server.calls

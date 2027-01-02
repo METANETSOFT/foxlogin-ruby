@@ -162,9 +162,11 @@ class ClientTest < Minitest::Test
     url = URI.parse(fox.google_sign_in_url(redirect_uri: "https://a.example/cb", state: "s1", country: "TR"))
     assert_equal "https://eu.auth.foxlogin.app/v1/oauth/google/start", "#{url.scheme}://#{url.host}#{url.path}"
     query = URI.decode_www_form(url.query).to_h
+    assert_equal 43, query.delete("code_challenge").length
+    assert_equal "S256", query.delete("code_challenge_method")
     assert_equal({ "publishable_key" => "pk_live_eu_x", "redirect_uri" => "https://a.example/cb",
                    "state" => "s1", "country" => "TR" }, query)
-    refute_includes fox.google_sign_in_url(redirect_uri: "https://a.example/cb"), "state="
+    assert_includes fox.google_sign_in_url(redirect_uri: "https://a.example/cb"), "state="
 
     assert_equal "signed_in", fox.exchange_google_code(code: "fx1")["status"]
     assert_equal "at7", fox.get_token
@@ -421,7 +423,7 @@ class ClientTest < Minitest::Test
       }
     )
     fox = FoxLogin::Client.new(publishable_key: "pk_live_eu_x", transport: transport)
-    r = fox.handle_redirect("https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE")
+    r = fox.handle_redirect("https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE&state=s", state: "s")
     assert_equal({ "status" => "profile_required", "ticket" => "fxc_2", "fields" => %w[username phone], "country" => "DE" }, r)
 
     err = assert_raises(FoxLogin::Error) do
@@ -436,7 +438,7 @@ class ClientTest < Minitest::Test
     refute complete.json_body.key?("country"), "country is optional"
 
     # A params Hash works too; no country -> nil.
-    r = fox.handle_redirect({ "fox_status" => "profile_required", "fox_ticket" => "fxc_3", "fox_fields" => "username" })
+    r = fox.handle_redirect({ "fox_status" => "profile_required", "fox_ticket" => "fxc_3", "fox_fields" => "username", "state" => "s" }, state: "s")
     assert_equal({ "status" => "profile_required", "ticket" => "fxc_3", "fields" => ["username"], "country" => nil }, r)
   end
 
@@ -448,7 +450,7 @@ class ClientTest < Minitest::Test
                                region_hosts: { "TR" => "http://localhost:8082" })
     assert_nil fox.handle_redirect("https://a.example/cb?x=1")
     assert_equal({ "status" => "country_required", "ticket" => "fxc_1" },
-                 fox.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1"))
+                 fox.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1&state=s", state: "s"))
     err = assert_raises(FoxLogin::Error) { fox.handle_redirect("https://a.example/cb?fox_error=access_denied") }
     assert_equal "access_denied", err.code
     assert_equal false, err.retryable

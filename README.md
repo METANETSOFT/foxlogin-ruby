@@ -258,26 +258,30 @@ addresses have accounts. `sign_up` raises `FoxLogin::Error` with code `invalid_e
 
 ### Sign in with Google
 
-```ruby
-# Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
-state = SecureRandom.hex(16)                       # keep it in the user's session
-redirect_to fox.google_sign_in_url(redirect_uri: "https://your.app/auth/callback", state: state)
+`state` and PKCE are mandatory. A client that serves one user (desktop app, command line) can leave
+them to the SDK: `fox.google_sign_in_url(redirect_uri: cb)`, then `fox.handle_redirect(url)` on
+the same client or storage. A return that cannot be checked raises `invalid_state`.
 
-# https://your.app/auth/callback — compare params["state"] first, then:
-if params["fox_code"]
-  # "signed_in" or "mfa_required"; the code is exchanged at the user's region (fox_region)
-  result = fox.exchange_google_code(code: params["fox_code"], region: params["fox_region"])
-elsif params["fox_status"] == "country_required"
-  result = fox.complete_google_sign_up(ticket: params["fox_ticket"], country: "TR") # ask the user
-elsif params["fox_error"]
-  # e.g. "access_denied"
-end
+```ruby
+# A web backend keeps state and the PKCE verifier in each visitor's own session.
+# Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
+state = SecureRandom.hex(16)
+pkce = FoxLogin::Client.create_pkce
+session[:fox_state], session[:fox_verifier] = state, pkce["verifier"]
+redirect_to fox.google_sign_in_url(redirect_uri: "https://your.app/auth/callback", state: state,
+                                   code_challenge: pkce["challenge"])
+
+# https://your.app/auth/callback
+result = fox.handle_redirect(request.url, state: session[:fox_state], code_verifier: session[:fox_verifier])
 ```
+
+`exchange_google_code(code:, region:, code_verifier:)` still exchanges a `fox_code` you read
+yourself; it does not check `state`, so compare that yourself.
 
 Or let `handle_redirect` read the parameters (a URL string or a params Hash) and do all of it:
 
 ```ruby
-r = fox.handle_redirect(request.url, state: session[:fox_state]) # nil when not a Fox Login return
+r = fox.handle_redirect(request.url, state: session[:fox_state], code_verifier: session[:fox_verifier]) # nil when not a Fox Login return
 case r&.fetch("status")
 when "country_required"
   fox.complete_google_sign_up(ticket: r["ticket"], country: "TR") # ask the user first

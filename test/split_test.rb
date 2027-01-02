@@ -72,7 +72,7 @@ class SplitTest < Minitest::Test
     assert_equal "signed_in", full.handle_redirect("https://a.example/cb?fox_magic=mlt_1&fox_region=EU")["status"]
     assert_equal({ "token" => "mlt_1" }, transport.calls.last.json_body)
     assert_equal({ "status" => "country_required", "ticket" => "fxc_1" },
-                 full.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1"))
+                 full.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1&state=s", state: "s"))
   end
 
   def test_server_is_the_admin_client
