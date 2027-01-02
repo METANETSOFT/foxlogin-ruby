@@ -6,7 +6,7 @@ when:
   - event: manual
 
 matrix:
-  RUBY:
+  RUBYV:
     - "3.1"
     - "3.2"
     - "3.3"
@@ -16,7 +16,7 @@ matrix:
 
 steps:
   - name: test
-    image: ruby:${RUBY}
+    image: ruby:${RUBYV}
     commands:
       - export BUNDLE_GEMFILE="$$PWD/${GEMFILE}"
       - bundle install
